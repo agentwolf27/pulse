@@ -103,3 +103,30 @@ I left it out of my log and carried on. Helpers now have the rule: after a block
 alone and report it. The later fix, 9366ce2, passes the full suite; its review is still running.
 
 Evidence: `node --test` on 9366ce2 → `# tests 93 # pass 93 # fail 0 # cancelled 0 # skipped 0 # todo 0`, exit 0, on Node 22.16.0 and again on 18.17.0
+
+## 2026-12-23 — claude (lead)
+PR 6, the tests and CI, is merged into `dev`: the orchestrating session did it and reports that Vish
+approved it. PR 5 is rebased on the new `dev`, retested and pushed at 6db6885. Its installed-copy box
+is unticked, because PR 6 changed `README.md` and `.gitignore` and the installed copy of Pulse has not
+been synced. The merge of PR 5 still waits for Vish.
+
+Evidence: `node --test` on 6db6885 → `# tests 61 # pass 61 # fail 0 # cancelled 0 # skipped 0 # todo 0`, exit 0, on Node 22.16.0 and again on 18.17.0
+
+## 2026-12-23 — claude (lead; builder opus, reviewer opus, a fresh one)
+The verifier fixes (task 11) were rewritten as db29fc0 and failed review again. Not pushed, still on
+hold for Vish, and no more work on them tonight. Open faults, all in `refused`, `read` and `judge` in
+`lib/verify.js`:
+- **Still hangs.** `'a<no-break space>b find'`, then ` -exec` and ` curl` repeated many times: 8 KB
+  takes 1.8 s, 16 KB takes 19 s. `judge` looks for blanks with `/[\s>]/`, but the splitter breaks only
+  on space, tab, CR and LF. Both need the same set, plus a length cap; a cap alone is not enough.
+- **No longer refused:** `v=${line%% #*}; rm -r $v` · `A=/opt/find rm -r x` ·
+  `docker exec echo rm -r /data` · a `case` with `rm -r` inside `"$(…)"` · `echo rm -r x | (sh)` ·
+  `curl x | (cat | sh)` · a doubly escaped `rm -r` in nested backticks · an apostrophe in a heredoc,
+  then `rm -r x; echo \'`.
+- **Refused by mistake:** `bash t.sh "$(curl -s localhost/v)"` and
+  `[ "$(curl -s localhost/shell)" = bash ]`.
+- **Untested:** `egrep`, `fgrep` and `rg` as text commands, the `$"` case, and `set +m` in the wrapper.
+
+Before a third try, weigh a plain list of patterns with a length cap that refuses when in doubt.
+
+Evidence: `node --test test/verify.test.js test/plan.test.js` on db29fc0 → 83 passed, 0 failed, on Node 22.16.0 and 18.17.0; the faults above are the reviewer's own runs, which those tests miss
