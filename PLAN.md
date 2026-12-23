@@ -85,7 +85,8 @@ and how far along it is — in the statusline, the menu bar, and one dashboard.
 - [x] 6 · At least 10% fewer analyser calls on this machine's own chats (replayed locally, totals only), with the median update lag no worse than today's — `node lib/eval.js --suite cost --real`
 - [x] 6 · The dashboard shows the analyser's own spend apart from the chats' spend — `grep -q 'data-ai-spend' lib/dash.html`
 - [ ] Decide whether the API path moves from Haiku 4.5 to Haiku 5.5, once the replay shows how they compare
-- [x] The installed copy matches this repo (PLAN.md and dev-only files aside) — `diff -rq --exclude=.git --exclude=.claude --exclude=graphify-out --exclude=CLAUDE.md --exclude='.graphify*' --exclude=PLAN.md --exclude=TASKS.md --exclude=PROGRESS.md --exclude=DECISIONS.md --exclude=.github --exclude=test --exclude=.DS_Store . ~/.claude/pulse/bin/..`
+- [x] The installed copy matches this repo (house files, the templates of the same names, and dev-only files aside) — `diff -rq --exclude=.git --exclude=.claude --exclude=graphify-out --exclude=CLAUDE.md --exclude='.graphify*' --exclude=PLAN.md --exclude=TASKS.md --exclude=PROGRESS.md --exclude=DECISIONS.md --exclude=.github --exclude=test --exclude=.DS_Store . ~/.claude/pulse/bin/..`
+- [x] The installed templates match this repo's — `diff -rq --exclude=.DS_Store templates ~/.claude/pulse/templates`
 
 ## Still open
 
