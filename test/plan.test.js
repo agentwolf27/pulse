@@ -189,6 +189,12 @@ test('git root: what a .git file says, for repos, worktrees and submodules', () 
     assert.strictEqual(gitRoot(at), want, JSON.stringify(link + end));
   }
   for (const text of ['', '\n', 'gitdir:', 'gitdir:\r\n', 'junk']) { write(path.join(at, '.git'), text); assert.strictEqual(gitRoot(at), at, JSON.stringify(text)); }
+  // only the first 2,000 bytes count
+  const link = 'gitdir: /r/shop/.git';
+  for (const [text, want] of [[link.padStart(2000), '/r/shop'], [link.padStart(2001), at], [link.padStart(300000), at], [link.padEnd(300000), '/r/shop']]) {
+    write(path.join(at, '.git'), text);
+    assert.strictEqual(gitRoot(at), want, `${text.length} bytes`);
+  }
 });
 
 test('project: spaces, quotes and unicode in the path', () => {

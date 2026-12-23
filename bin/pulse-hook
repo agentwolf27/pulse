@@ -253,18 +253,20 @@ scan_transcript() {
 
 # find_checkout DIR — set top, root and wt for a physical folder, as mapKey in lib/map.js does: change one,
 # change both; and repo, the one whose .git holds its records. Fails without git. It reads .git files itself;
-# asking git would take too long.
+# asking git would take too long. Only the first 2,000 bytes, as gitFile in lib/plan.js does: git writes one line
+# with a path, and macOS allows 1,024 for it. A NUL is in no path: the folder stands for itself.
 find_checkout() {
   local d=$1 link='' main
   until [ -d "$d/.git" ] || [ -f "$d/.git" ]; do [ -n "$d" ] || return 1; d=${d%/*}; done
   top=$d root=$d wt='' repo=$d
   [ -d "$d/.git" ] && return 0
-  IFS= read -r -d '' link < "$d/.git"
-  case $link in *gitdir:*) link=${link#*gitdir:} ;; *) return 0 ;; esac
-  link=${link#"${link%%[![:space:]]*}"}; link=${link%"${link##*[![:space:]]}"}
-  case $link/ in
+  IFS= read -r -d '' -n 2000 link < "$d/.git" && [ ${#link} -lt 2000 ] && return 0
+  [[ $link =~ gitdir:[[:space:]]*(.*[^[:space:]]) ]] || return 0      # ${link##*[!...]} takes 0.2 s over 2,000 blanks
+  link=${BASH_REMATCH[1]}
+  case $link in
     */.git/worktrees/*) main=${link%%/.git/worktrees/*} ;;
-    */.git/*) main=$link/; main=${main%%/.git/*} ;;
+    */.git/worktrees) return 0 ;;                                     # no name: no worktree
+    */.git/*|*/.git) main=$link/; main=${main%%/.git/*} ;;
     *) return 0 ;;
   esac
   case $main in '') return 0 ;; /*) ;; *) main=$d/$main ;; esac       # a submodule's .git holds a relative path
@@ -281,10 +283,11 @@ find_checkout() {
   case $link in */.git/worktrees/*) wt=${link#*/.git/worktrees/}; wt=${wt%%[/$'\r\n']*} ;; esac
 }
 
-# to_json TEXT — set `json` to TEXT as a JSON string.
+# to_json TEXT — set `json` to TEXT as a JSON string. Only its first 511 bytes: more never fits a line, and each
+# replacement copies the rest, so 1,800 quotes would take 40 ms.
 to_json() {
   local i h c
-  json=${1//\\/\\\\}; json=${json//\"/\\\"}
+  json=${1:0:511}; json=${json//\\/\\\\}; json=${json//\"/\\\"}
   case $json in *[[:cntrl:]]*)
     for ((i = 1; i < 32; i++)); do printf -v h '%02x' "$i"; printf -v c "\\x$h"; json=${json//"$c"/\\u00$h}; done ;;
   esac
@@ -296,11 +299,12 @@ to_json() {
 #   write is one whole line; key, wt and file (relative to the checkout) are what mapKey gives.
 # "file":null is an edit that can't be placed. map/keys holds "<key> <root>" lines: starting md5 is most of what
 # logging costs, so it is asked once per project. Only the first 100 lines are read and no more are added, as
-# reading costs too: a project beyond them asks md5 each time. The file can be deleted at any time.
+# reading costs too: 100 lines take about 2.5 ms, 200 would take 5. A project beyond them asks md5 each time, for
+# 1 ms more. The file can be deleted at any time, and is when a line is too long to be ours.
 # Neither file is touched when it is not a plain one: a pipe would make the hook wait for ever.
 # Run it in a subshell: it changes folder, and counts in bytes.
 log_edit() {
-  local LC_ALL=C IFS=/ dir='' name=${fp##*/} part top root wt repo key='' new='' json file log=$PULSE_HOME line keys n=0
+  local LC_ALL=C IFS=/ dir='' name=${fp##*/} part top root wt repo key='' new='' json file log=$PULSE_HOME line='' keys n=0
   case $name in ''|.|..) return ;; esac
   case $fp in /*) ;; *) fp=${cwd:-$PWD}/$fp; [ ${#fp} -le 2000 ] || return ;; esac
   case $log in /*) ;; *) log=$PWD/$log ;; esac
@@ -312,7 +316,8 @@ log_edit() {
   find_checkout "$dir" || return
   keys=$log/map/keys
   if [ -f "$keys" ] && [ -r "$keys" ]; then
-    while [ $((n += 1)) -le 100 ] && IFS= read -r line; do [ "${line:33}" != "${root:-/}" ] || { key=${line:0:32}; break; }; done < "$keys"
+    while ((++n <= 100 && ${#line} <= 2000)) && IFS= read -r line; do [[ ${line:33} != "${root:-/}" ]] || { key=${line:0:32}; break; }; done < "$keys"
+    [ ${#line} -le 2000 ] || rm -f "$keys"
   elif [ -e "$keys" ]; then n=101; fi
   if [ -z "$key" ]; then
     new=${root:-/}

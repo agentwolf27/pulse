@@ -133,6 +133,14 @@ test('a path too long for the line keeps its worktree', () => {
   assert.deepStrictEqual([l.key, l.wt, l.file], [mapKey(wt).key, 'shop-wt-side', null]);
 });
 
+test('a long name is escaped only as far as a line could hold it', () => {
+  const make = /^to_json\(\) \{[^]*?^\}/m.exec(fs.readFileSync(HOOK, 'utf8'))[0];
+  const json = text => spawnSync('/bin/bash', ['-c', `LC_ALL=C; ${make}; to_json "$1"; printf %s "$json"`, '-', text], { encoding: 'utf8', timeout: 5000 }).stdout;
+  assert.strictEqual(json('a"b\\c'), '"a\\"b\\\\c"');
+  assert.strictEqual(json('a'.repeat(511)), JSON.stringify('a'.repeat(511)));
+  for (const c of ['"', '\\', '\x01']) assert.strictEqual(json(c.repeat(1800)), JSON.stringify(c.repeat(511)));
+});
+
 test('a path over 2,000 bytes is skipped, however few characters it has', () => {
   const root = repo('too long'), env = { LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8' };
   const fill = (n, c) => 'x'.repeat(n % Buffer.byteLength(c)) + c.repeat(Math.floor(n / Buffer.byteLength(c)));
@@ -257,6 +265,47 @@ test('a .git file that is hand-made, moved or leads nowhere', () => {
   assert.strictEqual(placed(path.join(inner, 'a.py')).file, 'inner/a.py');
 });
 
+test('a malformed .git file, or an odd worktree name, means the same to the hook and to mapKey', () => {
+  const root = repo('malformed', 'shop'), away = path.join(TMP, 'malformed'), wts = `gitdir: ${root}/.git/worktrees`;
+  const at = (dir, text) => { write(path.join(dir, '.git'), text); const l = placed(write(path.join(dir, 'a.py'))); return [mapKey(dir).root === dir ? 'itself' : mapKey(dir).root, l.wt, l.file]; };
+  let n = 0;
+  for (const [text, ...want] of [[wts, 'itself', ''], [`${wts}\n`, 'itself', ''], [`${wts}/x\ny\n`, root, 'x'], [`${wts}/x\ry\n`, root, 'x'], [`${wts}/x\u3000\n`, root, 'x\u3000'],
+    [`${wts}//x/.git/worktrees/y\n`, root, ''], [`${wts}/x\0\n`, 'itself', ''], [`\0${wts}/x\n`, 'itself', ''], [`gitdir:\u00a0${root}/.git/worktrees/x\n`, 'itself', '']]) {
+    assert.deepStrictEqual(at(path.join(away, String(++n)), text), [...want, 'a.py'], JSON.stringify(text));
+  }
+  assert.deepStrictEqual(at(path.join(root, 'sub'), `gitdir: ${root}/.git//modules/sub\n`), [root, '', 'sub/a.py']);
+});
+
+test('a submodule in a submodule that was moved into another repo is a folder of the moved one', () => {
+  const root = repo('moved', 'shop'), moved = path.join(repo('moved', 'other'), 'lib');
+  write(path.join(moved, '.git'), `gitdir: ${root}/.git/modules/lib\n`);
+  write(path.join(moved, 'deep', '.git'), `gitdir: ${root}/.git/modules/lib/modules/deep\n`);
+  assert.strictEqual(placed(write(path.join(moved, 'deep', 'a.py'))).file, 'deep/a.py');
+  assert.strictEqual(mapKey(path.join(moved, 'deep')).root, moved);
+});
+
+test('only the first 2,000 bytes of a .git file count, and blanks cost next to nothing', () => {
+  const root = repo('limit', 'shop'), at = path.join(TMP, 'limit', 'side'), file = write(path.join(at, 'a.py')), link = `${root}/.git/worktrees/side`;
+  const wt = text => { write(path.join(at, '.git'), text); const l = placed(file, file, {}, { timeout: 5000 }); return mapKey(at).root === at ? 'itself' : l.wt; };
+  const ways = { trailing: (n, l, c) => `gitdir: ${l}`.padEnd(n, c), leading: (n, l, c) => `gitdir: ${l}`.padStart(n, c), between: (n, l, c) => 'gitdir:' + l.padStart(n - 7, c) };
+  // 2,001 comes before 300 KB: a hook that reads it all fails there, and not after minutes.
+  for (const [way, text] of Object.entries(ways)) for (const [n, want] of [[1999, 'side'], [2000, 'side'], [2001, way === 'trailing' ? 'side' : 'sid'], [300000, way === 'trailing' ? 'side' : 'itself']]) {
+    for (const c of [' ', '\n']) assert.strictEqual(wt(text(n, link, c)), want, `${way} ${n} ${JSON.stringify(c)}`);
+  }
+  assert.strictEqual(wt(ways.leading(1999, `${link}é`, ' ') + '\n'), 'sideé');   // é is two bytes: 2,000 in all, and the newline after it is cut
+  assert.strictEqual(wt(ways.leading(2000, `${link}é`, ' ')), 'side\ufffd');      // and here é is cut in half
+  for (const [text, want] of [['', 'itself'], [' \n\t\r\n', 'itself'], ['gitdir: \n', 'itself'], [`gitdir: ${link}`, 'side'], [`gitdir: ${link}\r\n`, 'side']]) assert.strictEqual(wt(text), want, JSON.stringify(text));
+  let far = root;
+  while (Buffer.byteLength(far) < 900) far = path.join(far, 'd'.repeat(90));
+  fs.mkdirSync(path.join(far, '.git'), { recursive: true });
+  assert.strictEqual(wt(`gitdir: ${far}/.git/worktrees/side\n`), 'side');
+  assert.strictEqual(mapKey(at).root, far);
+  // The best of 5, so that a busy machine does not count. ${link##*[![:space:]]} took 170 ms here.
+  const best = text => { write(path.join(at, '.git'), text); return Math.min(...Array.from({ length: 5 }, () => { const t = Date.now(); edit(file, {}, { timeout: 5000 }); return Date.now() - t; })); };
+  const plain = best(`gitdir: ${link}\n`), blanks = best(ways.trailing(2000, link, ' '));
+  assert.ok(blanks - plain < 80, `${blanks} ms, and ${plain} without the blanks`);
+});
+
 test('a linked folder logs where the file really is; a file that is a link, where it sits', () => {
   const root = repo('real'), file = write(path.join(root, 'src', 'a.py')), there = repo('there');
   fs.symlinkSync(root, path.join(TMP, 'link'));
@@ -304,6 +353,17 @@ test('keys are remembered, one line per project, and never mixed up', () => {
   assert.strictEqual(again({ hook }), 5);
   fs.rmSync(path.join(home, 'map', mapKey(path.join(roots[0], 'x.py')).key), { recursive: true });
   assert.strictEqual(again(), 1);
+});
+
+test('a line in keys too long to be ours is read once: the file starts again', () => {
+  const root = repo('long line'), e = input('Edit', path.join(root, 'a.py')), mine = `${mapKey(root).key} ${root}\n`, other = `${'0'.repeat(32)} /`;
+  for (const [text, after] of [['k'.repeat(1e6), mine], [`${'k'.repeat(1e6)}\n${mine}`, mine], [`${other}\n${other}${'k'.repeat(1967)}\n`, mine],
+    [`${other}${'k'.repeat(1966)}\n`, `${other}${'k'.repeat(1966)}\n${mine}`]]) {
+    const home = newHome(), keys = write(path.join(home, 'map', 'keys'), text);
+    run(home, e, { timeout: 5000 });
+    assert.strictEqual(fs.readFileSync(keys, 'utf8'), after, `${text.length} bytes`);
+    assert.deepStrictEqual(logged(home).map(l => l.key), [mapKey(root).key]);
+  }
 });
 
 // The hook with md5 giving nothing: it can log only what map/keys already knows.
