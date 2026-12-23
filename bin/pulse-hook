@@ -302,14 +302,19 @@ to_json() {
 # reading costs too: 100 lines take about 2.5 ms, 200 would take 5. A project beyond them asks md5 each time, for
 # 1 ms more. The file can be deleted at any time, and is when a line is too long to be ours.
 # Neither file is touched when it is not a plain one: a pipe would make the hook wait for ever.
-# Run it in a subshell: it changes folder, and counts in bytes.
+# Call it through log_apart: it changes folder and fp.
 log_edit() {
-  local LC_ALL=C IFS=/ dir='' name=${fp##*/} part top root wt repo key='' new='' json file log=$PULSE_HOME line='' keys n=0
+  local LC_ALL=C IFS=/ dir='' globs=$- name=${fp##*/} part top root wt repo key='' new='' json file log=$PULSE_HOME line='' keys n=0
   case $name in ''|.|..) return ;; esac
   case $fp in /*) ;; *) fp=${cwd:-$PWD}/$fp; [ ${#fp} -le 2000 ] || return ;; esac
   case $log in /*) ;; *) log=$PWD/$log ;; esac
-  set -f                                                              # .. goes by name, before links: as in node
-  for part in ${fp%/*}; do case $part in ''|.) ;; ..) dir=${dir%/*} ;; *) dir=$dir/$part ;; esac; done
+  case $fp in
+    *//*|*/./*|*/../*)                                                # .. goes by name, before links: as in node
+      set -f
+      for part in ${fp%/*}; do case $part in ''|.) ;; ..) dir=${dir%/*} ;; *) dir=$dir/$part ;; esac; done
+      case $globs in *f*) ;; *) set +f ;; esac ;;
+    *) dir=${fp%/*} ;;
+  esac
   until cd "${dir:-/}"; do name=${dir##*/}/$name dir=${dir%/*}; done   # gone: the nearest folder still there
   cd -P . || return
   dir=${PWD%/}
@@ -336,6 +341,21 @@ log_edit() {
   [ ${#line} -lt 511 ] || printf -v line "$form" "$id" "$ts" "$tool" "$chat" null null
   log=$log/edits-${ts%-*}.jsonl
   [ -e "$log" ] && [ ! -f "$log" ] || printf '%s\n' "$line" >> "$log"
+}
+
+# log_apart — run log_edit so that the rest of the hook can't tell. A subshell does that too, but starting one is half
+# of what logging costs, so it is only for a folder there is no way back to: deleted, replaced or shut. Here, what
+# log_edit sets is local to it or to this; set -u is off, as it would end the hook; and the empty line at the end is for
+# a write that failed, on a full disk: bash prints its text with the next one, and that must not be what Claude reads.
+log_apart() {
+  local fp=$fp back=${PWD-} OLDPWD=''
+  [ "$back" -ef . ] || { ( log_edit ); return; }
+  local PWD=$back
+  set +u
+  log_edit
+  set -u
+  cd "$back"
+  echo
 }
 
 case "$ev" in
@@ -455,7 +475,7 @@ case "$ev" in
       ' --arg ts "$ts"
       log "answered"
     elif [ "$tool" = "Edit" ] || [ "$tool" = "Write" ] || [ "$tool" = "MultiEdit" ] || [ "$tool" = "NotebookEdit" ]; then
-      ( log_edit ) >/dev/null 2>&1
+      log_apart >/dev/null 2>&1
       # Tick-guard: Claude just edited a plan file. If it ticked an outcome, run that outcome's
       # VERIFY now and, when the check fails, say so in-turn. Pulse never unticks — it refuses to believe.
       case "$(basename "$fp")" in
