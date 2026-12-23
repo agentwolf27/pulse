@@ -16,14 +16,14 @@ const { mapKey, transcriptsRoot } = require('../lib/map.js');
 const write = (p, text = '') => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, text); return p; };
 const repo = (...at) => { const d = path.join(TMP, ...at); fs.mkdirSync(path.join(d, '.git'), { recursive: true }); return d; };
 function bashKey(dir) {
-  const r = spawnSync('/bin/bash', ['-c', 'cd "$1" && printf %s "$(pwd -P)" | /sbin/md5 -q', '_', dir], { encoding: 'utf8' });
+  const r = spawnSync('/bin/bash', ['-c', 'cd "$1" && printf %s "$(pwd -P)" | /sbin/md5 -q', '_', dir], { encoding: 'utf8', timeout: 30000 });
   assert.strictEqual(r.status, 0, r.stderr);
   return r.stdout.trim();
 }
 // Git with nothing of this machine's in it: no config, and no GIT_DIR from a hook this may run in.
 function git(cwd, ...args) {
   const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_'))), HOME: TMP, XDG_CONFIG_HOME: TMP, GIT_CONFIG_NOSYSTEM: '1' };
-  const r = spawnSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', ...args], { cwd, env, encoding: 'utf8' });
+  const r = spawnSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', ...args], { cwd, env, encoding: 'utf8', timeout: 30000 });
   assert.strictEqual(r.status, 0, r.stderr);
 }
 // A main checkout and a linked worktree beside it, made by git itself.
@@ -117,7 +117,7 @@ test('a removed worktree counts for the nearest repo still around it, or for non
 
 test('a removed worktree never goes to a copy of its repo', () => {
   const { root, wt } = linked('copied');
-  assert.strictEqual(spawnSync('/bin/cp', ['-R', root, root + '-copy']).status, 0);
+  assert.strictEqual(spawnSync('/bin/cp', ['-R', root, root + '-copy'], { timeout: 30000 }).status, 0);
   git(root, 'worktree', 'remove', wt);
   assert.strictEqual(mapKey(path.join(wt, 'a.py')), null);
 });
@@ -154,14 +154,38 @@ test('a repo inside .github, with its worktrees and submodules, is its own', () 
   assert.strictEqual(mapKey(path.join(dots, '.github', 'ci.yml')).root, dots);
   write(path.join(outer, 'sub', '.git'), `gitdir: ${outer}/.git/modules/sub\n`);
   assert.deepStrictEqual(mapKey(path.join(outer, 'sub', 'a.py')), want);
-  for (const at of [wt, path.join(outer, 'sub-wt')]) {               // a worktree of the submodule is a checkout of its own
+  const own = at => ({ key: bashKey(at), root: at, wt: '', top: at });
+  for (const at of [wt, path.join(outer, 'sub-wt')]) {               // a worktree of the submodule stands for itself
     write(path.join(at, '.git'), `gitdir: ${outer}/.git/modules/sub/worktrees/w\n`);
     write(path.join(outer, '.git', 'modules', 'sub', 'worktrees', 'w', 'commondir'), '../..\n');
-    assert.deepStrictEqual(mapKey(path.join(at, 'a.py')), { ...want, top: at });
+    assert.deepStrictEqual(mapKey(path.join(at, 'a.py')), own(at));
   }
-  const moved = path.join(repo('dots-other'), 'sub');                // a submodule moved into another repo
+  const moved = path.join(repo('dots-other'), 'sub');                // a submodule moved into another repo does too
   write(path.join(moved, '.git'), `gitdir: ${outer}/.git/modules/sub\n`);
-  assert.deepStrictEqual(mapKey(path.join(moved, 'a.py')), { ...want, top: moved });
+  assert.deepStrictEqual(mapKey(path.join(moved, 'a.py')), own(moved));
+});
+
+test('a worktree of a submodule stands for itself, and once deleted counts for the repo around it, or for none', () => {
+  const outer = repo('subwt', 'shop'), records = path.join(outer, '.git', 'modules', 'lib');
+  write(path.join(records, 'worktrees', 'w', 'commondir'), '../..\n');
+  write(path.join(outer, 'lib', '.git'), 'gitdir: ../.git/modules/lib\n');
+  for (const [at, link, after] of [[path.join(TMP, 'subwt', 'lib-w'), `${records}/worktrees/w`, null], [path.join(outer, 'lib-w'), '../.git/modules/lib/worktrees/w', mapKey(outer)]]) {
+    write(path.join(at, '.git'), `gitdir: ${link}\n`);
+    const want = { key: bashKey(at), root: at, wt: '', top: at };
+    assert.deepStrictEqual(mapKey(path.join(at, 'a.py')), want);
+    write(path.join(at, 'deep', '.git'), `gitdir: ${records}/worktrees/w/modules/deep\n`);   // a submodule in it is a folder of it
+    assert.deepStrictEqual(mapKey(path.join(at, 'deep', 'a.py')), want);
+    fs.symlinkSync(at, at + '-link');
+    assert.deepStrictEqual(mapKey(path.join(at + '-link', 'a.py')), want);
+    fs.rmSync(at, { recursive: true });
+    assert.deepStrictEqual(mapKey(path.join(at, 'a.py')), after);
+  }
+  assert.deepStrictEqual(mapKey(path.join(outer, 'lib', 'a.py')), mapKey(outer));
+});
+
+test('a path over 2,000 bytes is no path', () => {
+  const root = repo('too long'), long = (n, c) => { const left = n - Buffer.byteLength(root) - 1, w = Buffer.byteLength(c); return `${root}/${'x'.repeat(left % w)}${c.repeat(Math.floor(left / w))}`; };
+  for (const c of ['a', 'é', '🛒']) assert.deepStrictEqual([mapKey(long(2000, c)), mapKey(long(2001, c))], [mapKey(root), null], c);
 });
 
 test('two repos with the same folder name have different keys', () => {

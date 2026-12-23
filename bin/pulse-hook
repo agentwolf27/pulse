@@ -21,12 +21,13 @@ input=$(cat)
 [ -z "$input" ] && exit 0
 
 # One jq call for every field. The tool and its path end in a NUL, as a path can hold a newline; `id` and `chat`
-# are the edit log's, already JSON, and null when missing, not text or too long.
+# are the edit log's, already JSON, and null when missing, not text or too long. A path over 2,000 bytes is left
+# out: macOS allows 1,024, and bash would take seconds over it.
 { IFS= read -r -d '' tool; IFS= read -r -d '' fp; IFS=$'\x1f' read -r id chat ev sid tp cwd; } < <(printf '%s' "$input" \
   | jq -r 'def text: strings | split("\u0000") | join("");
       def short: (strings | select(. != "") | @json | select(utf8bytelength <= 66)) // "null";
       ((.tool_name | text) // "") + "\u0000"
-      + ((.tool_input | objects | .file_path // .notebook_path | text) // "") + "\u0000"
+      + ((.tool_input | objects | .file_path // .notebook_path | text | select(utf8bytelength <= 2000)) // "") + "\u0000"
       + ([(.tool_use_id | short), (.session_id | short), .hook_event_name//"", .session_id//"", .transcript_path//"", .cwd//""] | join(""))')
 [ -z "$sid" ] && exit 0
 
@@ -251,11 +252,12 @@ scan_transcript() {
 }
 
 # find_checkout DIR — set top, root and wt for a physical folder, as mapKey in lib/map.js does: change one,
-# change both. Fails without git. It reads .git files itself; asking git would take too long.
+# change both; and repo, the one whose .git holds its records. Fails without git. It reads .git files itself;
+# asking git would take too long.
 find_checkout() {
-  local d=$1 link='' main t w
+  local d=$1 link='' main
   until [ -d "$d/.git" ] || [ -f "$d/.git" ]; do [ -n "$d" ] || return 1; d=${d%/*}; done
-  top=$d root=$d wt=''
+  top=$d root=$d wt='' repo=$d
   [ -d "$d/.git" ] && return 0
   IFS= read -r -d '' link < "$d/.git"
   case $link in *gitdir:*) link=${link#*gitdir:} ;; *) return 0 ;; esac
@@ -267,15 +269,16 @@ find_checkout() {
   esac
   case $main in '') return 0 ;; /*) ;; *) main=$d/$main ;; esac       # a submodule's .git holds a relative path
   # a .git file that leads nowhere: the folder stands for itself
-  cd "$main" && [ "$PWD" != "$d" ] && { [ -d .git ] || [ -f .git ]; } && cd -P . || return 0
-  root=${PWD%/}
-  case $link in */.git/worktrees/*) wt=${link#*/.git/worktrees/}; wt=${wt%%[/$'\r\n']*} ;; esac
+  cd "$main" && { [ -d .git ] || [ -f .git ]; } && cd -P . && [ "${PWD%/}" != "$d" ] || return 0
+  repo=${PWD%/}
   case $link in */.git/modules/*|*/.git/*/modules/*)                  # a submodule: a folder of the checkout it sits in
     case $link in /*) ;; *) link=$d/$link ;; esac
-    [ -e "$link/commondir" ] && return 0                              # a worktree of one is a checkout of its own
-    main=$root t=$top w=$wt
-    find_checkout "${d%/*}" && [ "$root" = "$main" ] || { top=$t root=$main wt=$w; } ;;
+    main=$repo                                                        # a worktree of one, or one moved away, stands for itself
+    [ ! -e "$link/commondir" ] && find_checkout "${d%/*}" && [ "$repo" = "$main" ] || { top=$d root=$d wt='' repo=$main; }
+    return 0 ;;
   esac
+  root=$repo
+  case $link in */.git/worktrees/*) wt=${link#*/.git/worktrees/}; wt=${wt%%[/$'\r\n']*} ;; esac
 }
 
 # to_json TEXT — set `json` to TEXT as a JSON string.
@@ -292,12 +295,14 @@ to_json() {
 #   map/<key>/edits-<month>.jsonl   {"id","at","tool","chat","wt","file"}, under 512 bytes a line, so that one
 #   write is one whole line; key, wt and file (relative to the checkout) are what mapKey gives.
 # "file":null is an edit that can't be placed. map/keys holds "<key> <root>" lines: starting md5 is most of what
-# logging costs, so it is asked once per project. The file can be deleted at any time.
+# logging costs, so it is asked once per project. Only the first 100 lines are read and no more are added, as
+# reading costs too: a project beyond them asks md5 each time. The file can be deleted at any time.
+# Neither file is touched when it is not a plain one: a pipe would make the hook wait for ever.
 # Run it in a subshell: it changes folder, and counts in bytes.
 log_edit() {
-  local LC_ALL=C IFS=/ dir='' name=${fp##*/} part top root wt key='' new='' json file log=$PULSE_HOME line
+  local LC_ALL=C IFS=/ dir='' name=${fp##*/} part top root wt repo key='' new='' json file log=$PULSE_HOME line keys n=0
   case $name in ''|.|..) return ;; esac
-  case $fp in /*) ;; *) fp=${cwd:-$PWD}/$fp ;; esac
+  case $fp in /*) ;; *) fp=${cwd:-$PWD}/$fp; [ ${#fp} -le 2000 ] || return ;; esac
   case $log in /*) ;; *) log=$PWD/$log ;; esac
   set -f                                                              # .. goes by name, before links: as in node
   for part in ${fp%/*}; do case $part in ''|.) ;; ..) dir=${dir%/*} ;; *) dir=$dir/$part ;; esac; done
@@ -305,7 +310,10 @@ log_edit() {
   cd -P . || return
   dir=${PWD%/}
   find_checkout "$dir" || return
-  while IFS= read -r line; do [ "${line:33}" != "${root:-/}" ] || { key=${line:0:32}; break; }; done < "$log/map/keys"
+  keys=$log/map/keys
+  if [ -f "$keys" ] && [ -r "$keys" ]; then
+    while [ $((n += 1)) -le 100 ] && IFS= read -r line; do [ "${line:33}" != "${root:-/}" ] || { key=${line:0:32}; break; }; done < "$keys"
+  elif [ -e "$keys" ]; then n=101; fi
   if [ -z "$key" ]; then
     new=${root:-/}
     while [ "$new" != "${new%$'\n'}" ]; do new=${new%$'\n'}; done      # $( ) drops trailing newlines, so the key does too
@@ -316,12 +324,13 @@ log_edit() {
   to_json "$wt"; wt=$json
   log=$log/map/$key
   [ -d "$log" ] || mkdir -p "$log"
-  case $new$root in "$root"|*$'\n'*) ;; *) printf '%s %s\n' "$key" "$new" >> "${log%/*}/keys" ;; esac
+  case $new$root in "$root"|*$'\n'*) ;; *) [ $n -gt 100 ] || printf '%s %s\n' "$key" "$new" >> "$keys" ;; esac
   local form='{"id":%s,"at":"%s","tool":"%s","chat":%s,"wt":%s,"file":%s}'
   printf -v line "$form" "$id" "$ts" "$tool" "$chat" "$wt" "$file"
   [ ${#line} -lt 511 ] || printf -v line "$form" "$id" "$ts" "$tool" "$chat" "$wt" null
   [ ${#line} -lt 511 ] || printf -v line "$form" "$id" "$ts" "$tool" "$chat" null null
-  printf '%s\n' "$line" >> "$log/edits-${ts%-*}.jsonl"
+  log=$log/edits-${ts%-*}.jsonl
+  [ -e "$log" ] && [ ! -f "$log" ] || printf '%s\n' "$line" >> "$log"
 }
 
 case "$ev" in
