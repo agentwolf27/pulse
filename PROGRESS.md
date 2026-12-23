@@ -1,0 +1,59 @@
+# Progress — Pulse
+
+Append-only. Newest entries at the bottom. Never rewrite history — a correction is a new entry
+naming what it corrects.
+
+Format: `## YYYY-MM-DD — <who>`, what happened, and `Evidence:` the command and its real result
+(or `Evidence: none — <why>`).
+
+## 2026-12-23 — claude (lead)
+Reconciled the plan with disk and git. TASKS.md, PROGRESS.md and DECISIONS.md did not exist, so
+they start here; earlier history is in git and PRs 1–4. All but one of the ticked outcomes that carry a
+command pass. The 17 unticked Project map outcomes fail because none of it is built.
+
+Evidence: `bin/pulse-plan verify` → `17 passed · 18 failed · 38 uncheckable`, `ticked but failing now: 52`
+
+## 2026-12-23 — claude (lead)
+Outcome 52, "the installed copy matches this repo", was ticked and failing. The only difference
+was two `.DS_Store` files Finder left in the installed copy. Corrected the command on PR 5's
+branch (27732d2) to skip those and the repo's dev-only files. Because `diff --exclude` goes by
+name, the line also skips the files of the same names under `templates/`; those were compared
+separately and match.
+
+Evidence: the outcome's own command → exit 0; run in a copy with one line added to `lib/plan.js` → `Files ./lib/plan.js and …/lib/plan.js differ`, exit 1
+
+## 2026-12-23 — claude (lead)
+All eight offline replay suites pass with an empty home folder on Node 22.16 and Node 18.17, so
+they can run in CI. `cost --real` reads this machine's own chats and cannot.
+
+Evidence: `node lib/eval.js --baseline` and `--suite …` → baseline 21, health 29, needs-you 27, number 27, modes 10, goal 18, phases 39, cost 40 passed; 0 failed, same on both versions
+
+## 2026-12-23 — claude (lead)
+Pulse's own AI has been paused since 2026-11-28 because the Claude sign-in expired, so goals and
+AI estimates have not updated since. Only the owner can sign in (task 5).
+
+Evidence: `cat ~/.claude/pulse/ai-paused.json` → `"reason":"sign-in expired"`, `"since":"2026-11-28T08:19:04.386Z"`
+
+## 2026-12-23 — claude (lead)
+Corrects the outcome 52 entry above. A fresh reviewer (opus) found that the corrected command
+skipped the four `templates/*.md` files altogether, so a changed template would have passed. PR 5
+now checks the templates with a second outcome, which also ignores `.DS_Store`. The reviewer
+re-checked it and called it ready. Pushed to PR 5 at 334de6b; the merge is the owner's.
+
+Evidence: `diff -rq --exclude=.DS_Store templates ~/.claude/pulse/templates` → exit 0; in a copy, with a template changed → exit 1, with one missing → exit 1, with a `.DS_Store` added → exit 0. The eight offline suites on 334de6b, Node 24.3.0 → 211 passed, 0 failed
+
+## 2026-12-23 — claude (lead)
+Froze Project map items 0, 1, 3 and 5, signed by the lead on the owner's overnight go-ahead and
+for the owner to confirm. A planner (fable) that had not seen the argument checked the items
+against the code first; what it found is settled in PLAN.md under "freeze check 2". Items 2, 4, 6,
+7 and 11 stay unbuilt until the owner decides which boxes a bare test run covers.
+
+Evidence: none — a planning step; nothing is built yet
+
+## 2026-12-23 — claude (builder, opus; entry by the lead)
+51 tests written for the plan reader, the verifier and the eight offline suites, plus the GitHub
+workflow. Local commit 71d4300 on `add-tests-ci`, in review, not pushed. 68 deliberate breaks were
+each caught by the test meant for them. The tests also turned up 8 bugs in `lib/`; the worst is
+that the verifier runs some destructive commands it should refuse (task 11).
+
+Evidence: `node --test` on 71d4300 → `# tests 51 # pass 51 # fail 0 # skipped 0` on Node 22.16.0 and 18.17.0. The refuse pattern tried on strings only → `WOULD RUN rm -fr x`, `WOULD RUN git -C . push`, `WOULD RUN dd if=/dev/zero of=x`
