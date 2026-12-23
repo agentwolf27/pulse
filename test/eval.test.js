@@ -10,7 +10,7 @@ const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 
 const EVAL = path.join(__dirname, '..', 'lib', 'eval.js');
-const SUITES = ['health', 'needs-you', 'number', 'modes', 'goal', 'phases', 'cost', 'map-fixture'];
+const SUITES = ['health', 'needs-you', 'number', 'modes', 'goal', 'phases', 'cost', 'map-fixture', 'map-log'];
 
 // An empty home, so a suite that wandered into ~/.claude would find nothing there.
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'pulse-test-home-'));
@@ -36,7 +36,7 @@ function replay(suite, ...args) {
 }
 
 test('eval --baseline', () => replay('baseline', '--baseline'));
-for (const s of SUITES) test(`eval --suite ${s}`, () => replay(s, '--suite', s, ...(s === 'map-fixture' ? ['--partial'] : [])));
+for (const s of SUITES) test(`eval --suite ${s}`, () => replay(s, '--suite', s, ...(s.startsWith('map-') ? ['--partial'] : [])));
 
 test('every suite eval.js can run is run here, and is in its usage line', () => {
   const src = fs.readFileSync(EVAL, 'utf8');
@@ -89,10 +89,10 @@ test('a suite passes only when something passed, nothing failed and nothing is p
   assert.deepStrictEqual(leftovers(), []);
 });
 
-test('eval --suite map-fixture fails while its checks are pending', () => {
-  const r = spawnSync(process.execPath, [EVAL, '--suite', 'map-fixture'], { encoding: 'utf8', env: environ() });
+for (const [s, n] of [['map-fixture', 2], ['map-log', 1]]) test(`eval --suite ${s} fails while its checks are pending`, () => {
+  const r = spawnSync(process.execPath, [EVAL, '--suite', s], { encoding: 'utf8', env: environ() });
   assert.strictEqual(r.status, 1, r.stdout + r.stderr);
-  assert.match(r.stdout, /^map-fixture: [1-9]\d* passed, 0 failed, 2 pending$/m);
+  assert.match(r.stdout, new RegExp(`^${s}: [1-9]\\d* passed, 0 failed, ${n} pending$`, 'm'));
 });
 
 test('the fixture goes when a suite ends or throws, and stays with --keep', () => {

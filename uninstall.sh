@@ -1,5 +1,5 @@
 #!/bin/bash
-# Pulse — uninstaller. Removes only what install.sh added. State files are kept.
+# Pulse — uninstaller. Removes only what install.sh added. State files and edit logs are kept.
 set -euo pipefail
 export PATH="/usr/bin:/bin:$PATH"
 
@@ -34,4 +34,4 @@ for s in house-files plan-together; do grep -q 'pulse' "$HOME/.claude/skills/$s/
 plugdir=""
 [ -z "${PULSE_MENUBAR_OFF:-}" ] && plugdir=$(defaults read com.ameba.SwiftBar PluginDirectory 2>/dev/null || true)
 [ -n "$plugdir" ] && [ -L "$plugdir/pulse.5s.sh" ] && rm -f "$plugdir/pulse.5s.sh"
-echo "removed statusline + hooks, stopped the dashboard (backup: $backup). State kept in $PULSE_HOME/state — delete it if you want."
+echo "removed statusline + hooks, stopped the dashboard (backup: $backup). State kept in $PULSE_HOME/state and edit logs in $PULSE_HOME/map — delete them if you want."
