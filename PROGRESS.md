@@ -130,3 +130,21 @@ hold for Vish, and no more work on them tonight. Open faults, all in `refused`, 
 Before a third try, weigh a plain list of patterns with a length cap that refuses when in doubt.
 
 Evidence: `node --test test/verify.test.js test/plan.test.js` on db29fc0 → 83 passed, 0 failed, on Node 22.16.0 and 18.17.0; the faults above are the reviewer's own runs, which those tests miss
+
+## 2026-12-23 — claude (lead; builders opus, reviewers opus, a fresh one each time)
+The map's test harness is open as PR 7 (`map-fixture`, 1c47360). An earlier version, 06a2f43, failed
+review: it guessed which repo a removed worktree had belonged to and could name the wrong one. The
+guess is gone. Item 0 stays unticked, because two of its checks wait for later items.
+
+Evidence: `node --test` over the tracked tests at 1c47360 → `# tests 93 # pass 93 # fail 0 # skipped 0`, exit 0, on Node 22.16.0 and again on 18.17.0; `node lib/eval.js --suite map-fixture --partial` → `10 passed, 0 failed, 2 pending`, exit 0
+
+## 2026-12-23 — claude (lead; builders opus, reviewers opus, a fresh one each time)
+The live half of the edit log is open as PR 8 (`map-log`, 6b2fb1a), stacked on PR 7. It took three
+reviews. f16eb6e failed: a worktree made from a submodule was logged under the wrong project, and a
+pipe in place of a file made the hook wait for ever. 4fd94f0 failed: a damaged `.git` file full of
+blanks could hold the hook up for a minute. 6b2fb1a is ready. Its review also found an older bug, a
+wrong file path under old East Asian text encodings; it is task 16 and is named in the PR. Not
+started: rebuilding the log from old chats, so item 1 stays unticked. The log is not running on this
+Mac yet: that needs the PR merged and the installed copy synced.
+
+Evidence: `node --test` over the tracked tests at 6b2fb1a → `# tests 138 # pass 138 # fail 0 # skipped 0`, exit 0, on Node 22.16.0 and again on 18.17.0; `node lib/eval.js --suite map-log --partial` → `14 passed, 0 failed, 1 pending`, exit 0
