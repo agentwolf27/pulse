@@ -83,3 +83,12 @@ Evidence: `gh pr checks add-tests-ci` → `Node 18 pass 27s`, `Node 22 pass 19s`
 - Open for the owner: merge PRs 5 and 6, confirm or drop the freeze (task 4), what a bare test run covers (task 7), sign Claude in (task 5).
 
 Evidence: none — a hand-over; the test results are in the two entries above
+
+## 2026-12-23 — claude (lead; builder opus, reviewer opus, a fresh one)
+The verifier fixes (task 11) are built as 6cbe002 on `fix-verifier-gaps`, not pushed. The full suite
+passes, and a fresh reviewer found no blocker. The push still waits: a command that reads the
+terminal now hangs until the time limit, which it didn't before; some quoted spellings of `rm -rf`
+get past the refuse check; and 11 of the reviewer's 22 deliberate breaks went unnoticed. A second
+builder (opus) is closing those now.
+
+Evidence: `node --test` on 6cbe002 → `# tests 85 # pass 85 # fail 0 # cancelled 0 # skipped 0 # todo 0`, exit 0, on Node 22.16.0 and again on 18.17.0
