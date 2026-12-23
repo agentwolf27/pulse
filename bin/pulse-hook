@@ -309,13 +309,15 @@ log_edit() {
   case $fp in /*) ;; *) fp=${cwd:-$PWD}/$fp; [ ${#fp} -le 2000 ] || return ;; esac
   case $log in /*) ;; *) log=$PWD/$log ;; esac
   case $fp in
-    *//*|*/./*|*/../*)                                                # .. goes by name, before links: as in node
+    [!/]*|*//*|*/./*|*/../*)                                          # .. goes by name, before links: as in node
       set -f
       for part in ${fp%/*}; do case $part in ''|.) ;; ..) dir=${dir%/*} ;; *) dir=$dir/$part ;; esac; done
       case $globs in *f*) ;; *) set +f ;; esac ;;
     *) dir=${fp%/*} ;;
   esac
-  until cd "${dir:-/}"; do name=${dir##*/}/$name dir=${dir%/*}; done   # gone: the nearest folder still there
+  until cd "${dir:-/}"; do                                            # gone: the nearest folder still there
+    case $dir in '') return ;; */*) name=${dir##*/}/$name dir=${dir%/*} ;; *) name=$dir/$name dir='' ;; esac
+  done
   cd -P . || return
   dir=${PWD%/}
   find_checkout "$dir" || return
@@ -344,17 +346,18 @@ log_edit() {
 }
 
 # log_apart — run log_edit so that the rest of the hook can't tell. A subshell does that too, but starting one is half
-# of what logging costs, so it is only for a folder there is no way back to: deleted, replaced or shut. Here, what
-# log_edit sets is local to it or to this; set -u is off, as it would end the hook; and the empty line at the end is for
-# a write that failed, on a full disk: bash prints its text with the next one, and that must not be what Claude reads.
+# of what logging costs, so it is only for a folder there is no sure way back to: deleted, replaced, shut, or with a PWD
+# that is not absolute. Here, what log_edit sets is local to it or to this; set -u is off, as it would end the hook; and
+# the empty line at the end is for a write that failed, on a full disk: bash prints its text with the next one, and that
+# must not be what Claude reads.
 log_apart() {
   local fp=$fp back=${PWD-} OLDPWD=''
-  [ "$back" -ef . ] || { ( log_edit ); return; }
+  [[ $back == /* && $back -ef . ]] || { ( log_edit ); return; }
   local PWD=$back
   set +u
   log_edit
   set -u
-  cd "$back"
+  cd -P "$back"                                                       # as -ef went: .. after a link is not by name
   echo
 }
 
