@@ -25,7 +25,7 @@ const repo = (...at) => { const d = path.join(TMP, ...at); fs.mkdirSync(path.joi
 const environ = extra => ({ PATH: process.env.PATH, HOME: path.join(TMP, 'home'), PULSE_MENUBAR_OFF: '1', PULSE_AUTOPLAN: 'off', ...extra });
 function git(cwd, ...args) {
   const r = spawnSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'protocol.file.allow=always', ...args],
-    { cwd, env: environ({ GIT_CONFIG_NOSYSTEM: '1' }), encoding: 'utf8' });
+    { cwd, env: environ({ GIT_CONFIG_NOSYSTEM: '1' }), encoding: 'utf8', timeout: 30000 });
   assert.strictEqual(r.status, 0, r.stderr);
 }
 function linked(name) {
@@ -41,9 +41,9 @@ let homes = 0;
 const newHome = () => path.join(TMP, 'pulse', String(++homes));
 const input = (tool, file, extra = {}) => ({ hook_event_name: 'PostToolUse', session_id: 'chat-1', transcript_path: '', cwd: TMP, tool_name: tool, tool_use_id: 'toolu_1',
   tool_input: { [tool === 'NotebookEdit' ? 'notebook_path' : 'file_path']: file }, ...extra });
-function run(home, text, { hook = HOOK, env = {}, cwd = TMP } = {}) {
-  const r = spawnSync('/bin/bash', [hook], { input: typeof text === 'string' ? text : JSON.stringify(text), env: environ({ PULSE_HOME: home, ...env }), cwd, encoding: 'utf8' });
-  assert.strictEqual(r.status, 0, r.stderr);
+function run(home, text, { hook = HOOK, env = {}, cwd = TMP, timeout = 30000 } = {}) {
+  const r = spawnSync('/bin/bash', [hook], { input: typeof text === 'string' ? text : JSON.stringify(text), env: environ({ PULSE_HOME: home, ...env }), cwd, encoding: 'utf8', timeout });
+  assert.strictEqual(r.status, 0, String(r.error || r.stderr));
   return r;
 }
 // Every line in every log of a Pulse home, each with the key and the file name it was found under.
@@ -128,6 +128,26 @@ test('a path is whole up to the limit and null over it, never cut', () => {
   assert.strictEqual(edit(write(path.join(dir, '\x01'.repeat(50)))).lines[0].file, null);
 });
 
+test('a path too long for the line keeps its worktree', () => {
+  const { wt } = linked('long in wt'), [l] = edit(path.join(wt, 'd'.repeat(250), 'f'.repeat(250))).lines;
+  assert.deepStrictEqual([l.key, l.wt, l.file], [mapKey(wt).key, 'shop-wt-side', null]);
+});
+
+test('a path over 2,000 bytes is skipped, however few characters it has', () => {
+  const root = repo('too long'), env = { LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8' };
+  const fill = (n, c) => 'x'.repeat(n % Buffer.byteLength(c)) + c.repeat(Math.floor(n / Buffer.byteLength(c)));
+  for (const c of ['a', 'é', '🛒']) for (const n of [1023, 1024, 1025, 2000, 2001]) {
+    const name = fill(n - Buffer.byteLength(root) - 1, c), want = n > 2000 ? [] : [mapKey(root).key];
+    assert.deepStrictEqual(edit(`${root}/${name}`, {}, { env }).lines.map(l => l.key), want, `${n} bytes of ${c}`);
+    assert.deepStrictEqual(edit(name, { cwd: root }, { env }).lines.map(l => l.key), want, `${n} bytes of ${c}, with the chat's folder`);
+  }
+});
+
+test('a NUL in a path is left out', () => {
+  const root = repo('nul'), { lines } = edit(`${root}/src/a\0b.py`);
+  assert.deepStrictEqual(lines.map(l => [l.key, l.file, l.id, l.chat]), [[mapKey(root).key, 'src/ab.py', 'toolu_1', 'chat-1']]);
+});
+
 test('a long worktree name still leaves the line under the limit', () => {
   const root = repo('long wt', 'shop'), wt = path.join(TMP, 'long wt', 'side'), name = '\x01'.repeat(90);
   write(path.join(wt, '.git'), `gitdir: ${root}/.git/worktrees/${name}\n`);
@@ -186,10 +206,27 @@ test('submodules, and repos inside repos', () => {
   }
   const nested = repo('subs', 'shop', 'nested');
   assert.strictEqual(placed(write(path.join(nested, 'a.py'))).file, 'a.py');
-  // A linked worktree of the submodule itself.
-  const side = path.join(TMP, 'subs', 'lib-side');
+  // A linked worktree of the submodule stands for itself: beside the repo or in it, and of a submodule in a worktree too.
+  const own = (at, file = 'a.py', asked = at) => {
+    const l = placed(path.join(asked, file), write(path.join(at, file)));
+    assert.deepStrictEqual([mapKey(at).root, l.wt, l.file], [at, '', file]);
+    assert.notStrictEqual(l.key, mapKey(root).key);
+  };
+  const side = path.join(TMP, 'subs', 'lib-side'), within = path.join(root, 'lib-in'), third = path.join(TMP, 'subs', 'lib-third');
   git(path.join(root, 'vendor', 'lib'), 'worktree', 'add', '-q', '-b', 'side', side);
-  placed(write(path.join(side, 'a.py')));
+  git(path.join(root, 'vendor', 'lib'), 'worktree', 'add', '-q', '-b', 'in', within);
+  git(path.join(wt, 'vendor', 'lib'), 'worktree', 'add', '-q', '-b', 'third', third);
+  for (const at of [side, within, third]) own(at);
+  fs.symlinkSync(side, path.join(TMP, 'subs', 'link'));
+  own(side, 'a.py', path.join(TMP, 'subs', 'link'));
+  git(side, 'submodule', '--quiet', 'add', lib, 'deep');                   // a submodule in it is a folder of it
+  own(side, 'deep/a.py');
+  const link = fs.readFileSync(path.join(within, '.git'), 'utf8');         // newer versions of git can write this one relative
+  fs.writeFileSync(path.join(within, '.git'), link.replace(`${root}/`, '../'));
+  assert.match(fs.readFileSync(path.join(within, '.git'), 'utf8'), /^gitdir: \.\.\/\.git\/modules\//);
+  own(within);
+  fs.rmSync(within, { recursive: true });                                  // deleted: the repo around it, as for any folder
+  assert.strictEqual(placed(path.join(within, 'a.py')).file, 'lib-in/a.py');
 });
 
 test('a .git file that is hand-made, moved or leads nowhere', () => {
@@ -209,6 +246,7 @@ test('a .git file that is hand-made, moved or leads nowhere', () => {
   }
   write(path.join(root, 'side', '.git'), links['module wt']);              // a submodule's own worktree, kept in the repo
   assert.strictEqual(placed(write(path.join(root, 'side', 'a.py'))).file, 'a.py');
+  assert.strictEqual(mapKey(path.join(root, 'side')).root, path.join(root, 'side'));
   const inside = path.join(repo('modules', 'shop'), 'side');               // a repo in a folder named modules
   write(path.join(inside, '.git'), `gitdir: ${path.dirname(inside)}/.git/worktrees/w\n`);
   assert.strictEqual(placed(write(path.join(inside, 'a.py'))).wt, 'w');
@@ -228,6 +266,9 @@ test('a linked folder logs where the file really is; a file that is a link, wher
   placed(path.join(there, 'src-link', '..', 'b.py'), path.join(there, 'b.py'));   // .. goes by the name, as in node
   fs.symlinkSync(file, path.join(there, 'a.py'));
   placed(path.join(there, 'a.py'));
+  write(path.join(TMP, 'real-wt', '.git'), `gitdir: ${TMP}/link/.git/worktrees/w\n`);   // a worktree whose repo is reached through the link
+  const l = placed(write(path.join(TMP, 'real-wt', 'a.py')));
+  assert.deepStrictEqual([l.key, l.wt], [mapKey(root).key, 'w']);
 });
 
 test('a file already deleted, its folder or its worktree too, counts for the nearest repo still there', () => {
@@ -263,6 +304,45 @@ test('keys are remembered, one line per project, and never mixed up', () => {
   assert.strictEqual(again({ hook }), 5);
   fs.rmSync(path.join(home, 'map', mapKey(path.join(roots[0], 'x.py')).key), { recursive: true });
   assert.strictEqual(again(), 1);
+});
+
+// The hook with md5 giving nothing: it can log only what map/keys already knows.
+const noMd5 = () => write(path.join(TMP, 'no-md5', 'pulse-hook'), fs.readFileSync(HOOK, 'utf8').replace('/sbin/md5', '/usr/bin/true'));
+
+test('no key from md5, no log', () => {
+  const { home, lines } = edit(write(path.join(repo('no md5'), 'a.py')), {}, { hook: noMd5() });
+  assert.deepStrictEqual(lines, []);
+  assert.strictEqual(fs.existsSync(path.join(home, 'map')), false);
+});
+
+test('only the first 100 keys are read, and no more are added', () => {
+  const root = repo('many'), e = input('Edit', path.join(root, 'a.py')), mine = `${mapKey(root).key} ${root}\n`;
+  const others = n => Array.from({ length: n }, (_, i) => `${'0'.repeat(32)} /other/${i}\n`).join('');
+  for (const [text, known, after] of [['', false, mine], [others(98), false, others(98) + mine], [others(99), false, others(99) + mine], [others(100), false, others(100)], [others(101), false, others(101)],
+    [others(99) + mine, true, others(99) + mine], [others(100) + mine, false, others(100) + mine]]) {
+    const home = newHome(), keys = write(path.join(home, 'map', 'keys'), text), what = `${text.split('\n').length - 1} lines`;
+    run(home, e, { hook: noMd5() });
+    assert.strictEqual(logged(home).length, known ? 1 : 0, what);
+    run(home, e);
+    assert.deepStrictEqual(logged(home).map(l => l.key), Array(known ? 2 : 1).fill(mapKey(root).key), what);
+    assert.strictEqual(fs.readFileSync(keys, 'utf8'), after, what);
+  }
+});
+
+test('keys or a log that is a pipe, a folder, a broken link or unreadable never holds the hook up', () => {
+  const root = repo('not plain'), { key } = mapKey(root), log = path.join(key, `edits-${new Date().toISOString().slice(0, 7)}.jsonl`);
+  const pipe = p => { fs.mkdirSync(path.dirname(p), { recursive: true }); assert.strictEqual(spawnSync('/usr/bin/mkfifo', [p], { timeout: 30000 }).status, 0); };
+  const kinds = { pipe, 'link to a pipe': p => { pipe(p + '.pipe'); fs.symlinkSync(p + '.pipe', p); }, folder: p => fs.mkdirSync(p, { recursive: true }),
+    'broken link': p => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.symlinkSync('/no/such/file', p); }, unreadable: p => { write(p); fs.chmodSync(p, 0o222); } };
+  for (const [name, make] of Object.entries(kinds)) for (const at of ['keys', log]) {
+    const home = newHome(), p = path.join(home, 'map', at);
+    make(p);
+    try {
+      for (let i = 0; i < 2; i++) assert.strictEqual(run(home, input('Edit', path.join(root, 'a.py')), { timeout: 5000 }).stdout, '', `${name} ${at}`);
+      if (at === 'keys') assert.strictEqual(fs.readFileSync(path.join(home, 'map', log), 'utf8').split('\n').length, 3, name);
+      if (at === 'keys' && name === 'unreadable') assert.strictEqual(fs.statSync(p).size, 0, 'no line it could not read back');
+    } finally { if (name.includes('pipe')) fs.openSync(p, fs.constants.O_RDWR | fs.constants.O_NONBLOCK); }   // a hook stuck on it goes on
+  }
 });
 
 test('no git, no log', () => {
@@ -303,7 +383,7 @@ test('a log that cannot be written changes nothing else', t => {
 test('20 hooks at once give 20 whole lines, the first of them making the folder', async () => {
   const root = repo('busy'), home = newHome(), long = 'x'.repeat(200);
   const codes = await Promise.all(Array.from({ length: 20 }, (_, i) => new Promise(done => {
-    const child = spawn('/bin/bash', [HOOK], { env: environ({ PULSE_HOME: home }), stdio: ['pipe', 'ignore', 'ignore'] });
+    const child = spawn('/bin/bash', [HOOK], { env: environ({ PULSE_HOME: home }), stdio: ['pipe', 'ignore', 'ignore'], timeout: 30000 });
     child.on('close', done);
     child.stdin.end(JSON.stringify(input('Edit', write(path.join(root, long, `${i}.py`)), { tool_use_id: `toolu_${i}` })));
   })));
@@ -336,7 +416,7 @@ test('with no ~/.claude yet, the log goes under it', () => {
   const HOME = path.join(TMP, 'new-home'), file = write(path.join(repo('first'), 'a.py'));
   fs.mkdirSync(HOME);
   const env = environ({ HOME });
-  assert.strictEqual(spawnSync('/bin/bash', [HOOK], { input: JSON.stringify(input('Edit', file)), env, cwd: TMP }).status, 0);
+  assert.strictEqual(spawnSync('/bin/bash', [HOOK], { input: JSON.stringify(input('Edit', file)), env, cwd: TMP, timeout: 30000 }).status, 0);
   assert.strictEqual(logged(path.join(HOME, '.claude', 'pulse'))[0].file, 'a.py');
 });
 
@@ -364,7 +444,7 @@ const OURS = '~/.claude/pulse/bin/pulse-hook', ours = matcher => ({ hooks: [{ ty
 function install(settings, ...args) {
   const home = fs.mkdtempSync(path.join(TMP, 'install-')), dir = path.join(home, '.claude'), file = path.join(dir, 'settings.json');
   if (settings !== undefined) write(file, typeof settings === 'string' ? settings : JSON.stringify(settings));
-  const again = (...a) => spawnSync('/bin/bash', [path.join(REPO, 'install.sh'), ...(a.length ? a : ['--hooks-only'])], { env: environ({ HOME: home }), cwd: home, encoding: 'utf8' });
+  const again = (...a) => spawnSync('/bin/bash', [path.join(REPO, 'install.sh'), ...(a.length ? a : ['--hooks-only'])], { env: environ({ HOME: home }), cwd: home, encoding: 'utf8', timeout: 30000 });
   return { r: again(...args), again, dir, text: () => fs.readFileSync(file, 'utf8'), json: () => JSON.parse(fs.readFileSync(file, 'utf8')),
     backups: () => fs.readdirSync(dir).filter(f => f.startsWith('settings.json.pulse-backup.')).map(f => fs.readFileSync(path.join(dir, f), 'utf8')) };
 }
@@ -377,7 +457,7 @@ test('over an older install, each edit tool ends up with one entry, however ofte
   const s = i.json();
   assert.deepStrictEqual(editors(s), [1, 1, 1, 1]);
   assert.deepStrictEqual(s.hooks.PostToolUse.slice(0, 2), old.hooks.PostToolUse);
-  assert.deepStrictEqual([s.model, s.statusLine, s.hooks.Stop], ['x', old.statusLine, old.hooks.Stop]);
+  assert.deepStrictEqual([s.model, s.statusLine, s.hooks.Stop, s.hooks.PreToolUse], ['x', old.statusLine, old.hooks.Stop, [ours('AskUserQuestion')]]);
   assert.deepStrictEqual(i.backups().map(b => JSON.parse(b)), [old]);
   assert.strictEqual(i.again().status, 0);
   assert.deepStrictEqual(i.json(), s);
