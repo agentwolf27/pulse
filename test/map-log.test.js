@@ -104,7 +104,7 @@ test('any file or folder name comes through whole', () => {
     placed(write(path.join(root, name, 'a.py')));
   }
   assert.strictEqual(fs.existsSync(path.join(TMP, 'pwned')), false);
-  placed(write(path.join(root, '*', '?', 'a.py')));                        // would match every name in the hook's own folder
+  for (const p of ['*/?/a.py', '*//?/a.py']) placed(`${root}/${p}`, write(path.join(root, '*', '?', 'a.py')));   // would match every name in the hook's own folder
 });
 
 test('any repo folder name gives the same key; the path is null when the name holds a quote, a backslash or a control character', () => {
@@ -324,7 +324,7 @@ test('a file already deleted, its folder or its worktree too, counts for the nea
   const root = repo('deleted');
   for (const p of ['gone.py', 'gone/a.py', 'gone/two words/$(id)/new\nline.py']) assert.strictEqual(placed(path.join(root, p)).file, p);
   placed(`${root}/gone/../b.py`, path.join(root, 'b.py'));
-  placed(`${root}/gone/deep/.././/b.py`, path.join(root, 'gone', 'b.py'));
+  for (const p of ['gone/deep/.././/b.py', 'gone//b.py', 'gone/./b.py']) placed(`${root}/${p}`, path.join(root, 'gone', 'b.py'));
   const { root: main, wt } = linked('deleted wt'), inside = path.join(main, '.claude', 'side');
   git(main, 'worktree', 'add', '-q', '-b', 'in', inside);
   for (const d of [wt, inside]) git(main, 'worktree', 'remove', d);
@@ -438,6 +438,64 @@ test('a log that cannot be written changes nothing else', t => {
       assert.ok(fs.existsSync(path.join(home, 'state', 'chat-1.json')), name);
     }
   } finally { for (const d of locked) fs.chmodSync(d, 0o755); }
+});
+
+// A copy of the hook with one thing changed.
+const changed = (name, from, to) => {
+  const text = fs.readFileSync(HOOK, 'utf8');
+  assert.strictEqual(text.split(from).length, 2, from);
+  return write(path.join(TMP, 'changed', name), text.replace(from, () => to));
+};
+// A Pulse home whose tick-guard says which file it was given, and in which folder.
+const guarded = home => { fs.chmodSync(write(path.join(home, 'bin', 'pulse-plan'), '#!/bin/bash\nprintf "%s|" "$@"; /bin/pwd\n'), 0o755); return home; };
+
+test('logging leaves the hook\'s shell as it was: every variable and option, the folder, and how it counts and splits', t => {
+  if (process.getuid() === 0) return t.skip('root can enter every folder');
+  const call = '      log_apart >/dev/null 2>&1\n', out = path.join(TMP, 'shell');
+  // These change by themselves, or are bash's own notes on the last command.
+  const tell = f => `      { set; export -p; shopt; echo "$- \${#two} $(printf '<%s>' $split) $(echo /et[c])"; /bin/pwd; /usr/bin/stat -f %i .; } 2>&1 | grep -Ev '^(_|BASH_REMATCH|PIPESTATUS|RANDOM|SECONDS|LINENO|BASH_LINENO)=' > '${out}.${f}'\n`;
+  const hook = changed('tell', call, `      two=é split='a/b c'\n${tell('before')}${call}${tell('after')}`);
+  const { root, wt } = linked('shell'), sub = path.join(root, 'sub');
+  write(path.join(sub, '.git'), `gitdir: ${root}/.git/modules/sub\n`);
+  fs.symlinkSync(root, path.join(TMP, 'shell', 'link'));
+  // To the end: a repo, a worktree, a submodule, odd names. Then what ends early: no name, too long, no git.
+  const files = [['a.py', 1], [`${wt}/a.py`, 1], [`${sub}/a.py`, 1], [`${root}//src/../*/./a "b"\\\n.py`, 1], [`${root}/*/[a]/gone.py`, 1], ['..', 0], ['x'.repeat(1999), 0], [`${BARE}/a.py`, 0]];
+  const starts = { plain: d => `cd '${d}'`, link: () => `cd '${TMP}/shell/link'`, deleted: d => `cd '${d}'; rmdir '${d}'`, replaced: d => `cd '${d}'; rmdir '${d}'; mkdir '${d}'`,
+    shut: d => `cd '${d}'; chmod 0 '${d}'`,
+    'shut above': d => `mkdir '${d}/in'; cd '${d}/in'; chmod 0 '${d}'`, 'no PWD': d => `cd '${d}'; rmdir '${d}'; unset PWD`, 'odd PWD': d => `cd '${d}'; PWD='${d}/.'` };
+  const envs = [{}, { LANG: 'en_US.UTF-8' }, { LC_ALL: 'en_US.UTF-8', OLDPWD: '/usr' }, { SHELLOPTS: 'noglob' }];
+  let n = 0;
+  for (const [start, go] of Object.entries(starts)) for (const env of envs) for (const [file, count] of start === 'plain' || env.LC_ALL ? files : files.slice(0, 1)) {
+    const what = `${start} ${JSON.stringify(env)} ${JSON.stringify(file.slice(0, 200))}`, home = newHome(), d = path.join(TMP, 'starts', String(++n));
+    fs.mkdirSync(d, { recursive: true });
+    const r = spawnSync('/bin/bash', ['-c', `${go(d)}; exec /bin/bash '${hook}'`], { input: JSON.stringify(input('Edit', file, { cwd: root })), env: environ({ PULSE_HOME: home, ...env }), encoding: 'utf8', timeout: 30000 });
+    if (start.startsWith('shut')) fs.chmodSync(d, 0o755);
+    assert.deepStrictEqual([r.status, r.stdout], [0, ''], what);
+    const [before, after] = ['before', 'after'].map(f => fs.readFileSync(`${out}.${f}`, 'utf8'));
+    assert.match(before, /^fp=/m, what);
+    assert.strictEqual(after, before, what);
+    assert.strictEqual(logged(home).length, count, what);
+  }
+});
+
+test('after logging, the tick-guard gets the path as it was given, in the folder the hook began in', () => {
+  const root = repo('guard'), at = path.join(root, 'src');
+  fs.mkdirSync(at);
+  guarded(path.join(at, 'pulse home'));                                    // PULSE_HOME can be relative too
+  for (const p of ['PLAN.md', '../PLAN.md', './/x/../PLAN.md', `${at}/PLAN.md`, `${root}/gone/PLAN.md`, `${BARE}/PLAN.md`]) {
+    assert.strictEqual(run('pulse home', input('Edit', p, { cwd: at }), { cwd: at }).stdout, `tickguard|${p}|${at}`, p);
+  }
+  assert.deepStrictEqual(logged(path.join(at, 'pulse home')).map(l => l.file), ['src/PLAN.md', 'PLAN.md', 'src/PLAN.md', 'src/PLAN.md', 'gone/PLAN.md']);
+});
+
+test('a fault in the logging, or a full disk, neither ends the hook nor reaches Claude', () => {
+  const file = write(path.join(repo('faults'), 'PLAN.md')), last = `printf '%s\\n' "$line" >> "$log"`;
+  const faults = { 'an unset variable': ['  local LC_ALL=C', '  : "$no_such_variable"; local LC_ALL=C'], 'words on both outputs': [last, `${last}; echo out; echo err >&2`],
+    'a failed write': [last, `printf '%s\\n' "$line" 5< /dev/null >&5`] };       // 5 is open for reading only: like a full disk, the write itself fails
+  for (const [name, [from, to]] of Object.entries(faults)) {
+    const r = run(guarded(newHome()), input('Edit', file), { hook: changed('fault', from, to) });
+    assert.deepStrictEqual([r.stdout, r.stderr], [`tickguard|${file}|${TMP}`, ''], name);
+  }
 });
 
 test('20 hooks at once give 20 whole lines, the first of them making the folder', async () => {
