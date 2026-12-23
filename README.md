@@ -40,7 +40,8 @@ cd pulse
 
 Pulse appears in sessions you start after installing. `./uninstall.sh` removes exactly what the
 installer added and leaves your session state in `~/.claude/pulse/state` and your edit logs in
-`~/.claude/pulse/map`. `./install.sh --hooks-only` does only the backup and the hooks.
+`~/.claude/pulse/map`. `./install.sh --hooks-only` does only the backup and the hooks;
+it needs an installed Pulse (`~/.claude/pulse/bin`) already.
 
 ### The menu bar (SwiftBar)
 
