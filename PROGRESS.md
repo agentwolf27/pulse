@@ -148,3 +148,11 @@ started: rebuilding the log from old chats, so item 1 stays unticked. The log is
 Mac yet: that needs the PR merged and the installed copy synced.
 
 Evidence: `node --test` over the tracked tests at 6b2fb1a → `# tests 138 # pass 138 # fail 0 # skipped 0`, exit 0, on Node 22.16.0 and again on 18.17.0; `node lib/eval.js --suite map-log --partial` → `14 passed, 0 failed, 1 pending`, exit 0
+
+## 2026-12-23 — claude (lead)
+Correction to the entry above: PR 8 is open but not ready to merge. Its Node 22 check failed on
+GitHub: the log added 3.52 ms to an edit there, and the plan allows 3. Node 18 passed all 138 tests.
+The full runs on this Mac did not show it, because the hook takes about 11 ms here and 28 there. The
+limit is not loosened and the check was not rerun; where it must hold is the owner's decision, task 17.
+
+Evidence: `gh pr checks 8` → `Node 22 fail 39s`, `Node 18 pass 38s`; the job log → `FAIL the log adds 3 ms at most (31.7 ms with it, 28.2 without; medians of 50) got: 3.52 ms`
