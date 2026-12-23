@@ -57,3 +57,21 @@ each caught by the test meant for them. The tests also turned up 8 bugs in `lib/
 that the verifier runs some destructive commands it should refuse (task 11).
 
 Evidence: `node --test` on 71d4300 → `# tests 51 # pass 51 # fail 0 # skipped 0` on Node 22.16.0 and 18.17.0. The refuse pattern tried on strings only → `WOULD RUN rm -fr x`, `WOULD RUN git -C . push`, `WOULD RUN dd if=/dev/zero of=x`
+
+## 2026-12-23 — claude (lead; builder opus, reviewer opus)
+The unit tests and the GitHub workflow are pushed as PR 6 into `dev`, at 602206a. The first review
+said not ready: a replay suite added to `lib/eval.js` but left out of the usage line went unnoticed.
+That and the smaller gaps were fixed, ten tests were added, and the same reviewer passed it. The
+lead then ran the whole suite again on the exact commit before the push. Not tested: `contextFor`,
+and the command line on Node 18 on a Mac with Homebrew's Node; both are part of task 11.
+
+While writing a test, the builder's draft ran this repo's own plan commands once by mistake. They
+only read files or replay demo chats, and nothing changed. The tests now refuse to do that.
+
+Evidence: `node --test` on 602206a → `# tests 61 # pass 61 # fail 0 # cancelled 0 # skipped 0 # todo 0`, exit 0, on Node 22.16.0 and again on 18.17.0
+
+## 2026-12-23 — claude (lead)
+The GitHub workflow's first run, on PR 6, passed on both Node versions, and its log shows that all
+61 tests really ran.
+
+Evidence: `gh pr checks add-tests-ci` → `Node 18 pass 27s`, `Node 22 pass 19s`, exit 0; the job logs → `# tests 61 # pass 61 # fail 0 # skipped 0` on v18.20.8 and on v22.24.0
