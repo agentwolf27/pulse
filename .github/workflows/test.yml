@@ -1,0 +1,40 @@
+name: Tests
+
+on:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: [dev, main]
+
+permissions:
+  contents: read
+
+# A new push to a PR cancels the run it replaces. Runs on dev and main always finish.
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Node ${{ matrix.node }}
+    runs-on: macos-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [18, 22]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+      - name: jq is there
+        run: jq --version
+      - name: Syntax
+        run: |
+          for f in install.sh uninstall.sh bin/* menubar/*.sh; do echo "$f"; /bin/bash -n "$f"; done
+          for f in lib/*.js; do echo "$f"; node --check "$f"; done
+      - name: Tests
+        run: node --test

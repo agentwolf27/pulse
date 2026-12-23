@@ -7,3 +7,5 @@ state/
 ticks/
 ledger.json
 pulse.log
+# Throwaway projects the tests make
+test/tmp-*/
