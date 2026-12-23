@@ -12,14 +12,14 @@ Outcomes live in `PLAN.md`; this list holds the work around them and does not re
 
 | # | Task | Owner | VERIFY |
 |---|------|-------|--------|
-| 11 | Fix what the new tests turned up in the plan reader and verifier. First: `rm -fr`, `git -C . push`, `dd` and writes to a raw disk are not refused today | builder | `node --test test/verify.test.js test/plan.test.js` exits 0 on the fix branch |
+| 11 | Fix what the new tests turned up in the plan reader and verifier. First: `rm -fr`, `git -C . push`, `dd` and writes to a raw disk are not refused today. On hold: built on `fix-verifier-gaps`, failed review twice, not pushed; open faults are in PROGRESS, 2026-12-23 | builder | `node --test test/verify.test.js test/plan.test.js` exits 0 on the fix branch |
+| 13 | Project map item 0: the shared test harness, built on `map-fixture`. Two of its checks wait for later items | builder | `node lib/eval.js --suite map-fixture` exits 0 |
 
 ## Queued
 
 | # | Task | Owner | VERIFY |
 |---|------|-------|--------|
 | 3 | Merge PR 5 into `dev` (needs the owner's sign-off) | user | `git grep -q "exclude=.DS_Store" origin/dev -- PLAN.md` exits 0 |
-| 12 | Merge PR 6, the unit tests and CI, into `dev` (needs the owner's sign-off) | user | `git ls-tree --name-only origin/dev .github/workflows/test.yml` prints the file |
 | 4 | Confirm or drop the lead's overnight freeze of Project map items 0, 1, 3 and 5 | user | the owner says so in chat; no command can check it |
 | 7 | Decide which boxes a bare test run like `npm test` covers; map items 2, 4, 6, 7 and 11 wait on it | user | the owner decides; recorded in DECISIONS.md |
 | 8 | Project map item 1: the edit log, live and rebuilt from transcripts | builder | `node lib/eval.js --suite map-log` exits 0 |
@@ -32,5 +32,6 @@ Outcomes live in `PLAN.md`; this list holds the work around them and does not re
 
 | # | Task | Owner | VERIFY | Completed |
 |---|------|-------|--------|-----------|
-| 1 | Unit tests for the plan reader and the verifier, plus one test that runs all eight offline replay suites and fails a suite that checked nothing (PR 6, not merged yet) | builder | `node --test` on `add-tests-ci` → 61 passed, 0 failed, Node 22.16.0 and 18.17.0 | 2026-12-23 |
-| 2 | GitHub Actions runs the tests on macOS, Node 18 and 22, on every PR into `dev` or `main` (PR 6, not merged yet) | builder | `gh pr checks add-tests-ci` → both jobs pass, exit 0 | 2026-12-23 |
+| 1 | Unit tests for the plan reader and the verifier, plus one test that runs all eight offline replay suites and fails a suite that checked nothing (PR 6) | builder | `node --test` on `add-tests-ci` → 61 passed, 0 failed, Node 22.16.0 and 18.17.0 | 2026-12-23 |
+| 2 | GitHub Actions runs the tests on macOS, Node 18 and 22, on every PR into `dev` or `main` (PR 6) | builder | `gh pr checks add-tests-ci` → both jobs pass, exit 0 | 2026-12-23 |
+| 12 | Merge PR 6, the unit tests and CI, into `dev` | user | `git ls-tree --name-only origin/dev .github/workflows/test.yml` → prints the file, exit 0 | 2026-12-23 |
