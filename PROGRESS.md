@@ -156,3 +156,17 @@ The full runs on this Mac did not show it, because the hook takes about 11 ms he
 limit is not loosened and the check was not rerun; where it must hold is the owner's decision, task 17.
 
 Evidence: `gh pr checks 8` → `Node 22 fail 39s`, `Node 18 pass 38s`; the job log → `FAIL the log adds 3 ms at most (31.7 ms with it, 28.2 without; medians of 50) got: 3.52 ms`
+
+## 2026-12-23 — claude (lead; builder opus, reviewer opus)
+The edit log is faster, but PR 8 is still not ready to merge: Node 22 failed the 3 ms check on GitHub
+again, at 3.74 ms, on b626f5c. The same check ran twice in that job and passed the first time, so
+GitHub's shared machine is too uneven for it. That corrects my reading that the cost of a second
+shell was the cause. Dropping that shell is still a gain: about 0.7 ms an edit here, down from 1.3.
+The limit is not loosened and nothing was rerun; where it must hold is task 17.
+
+470c688, the first faster version, failed review although its 141 tests passed: with a relative
+folder and a relative file the hook could hang for ever, and with an odd `PWD` the next step ran in
+the wrong folder. Both are fixed in b626f5c, each with a test, and the same reviewer found it ready.
+The plan, with these files, is open as PR 9.
+
+Evidence: `node --test` over the tracked tests at b626f5c → `# tests 143 # pass 143 # fail 0 # skipped 0`, exit 0, on Node 22.16.0 and again on 18.17.0; `gh pr checks 8` → `Node 22 fail 43s`, `Node 18 pass 48s`; the job log → `FAIL the log adds 3 ms at most (35.9 ms with it, 32.2 without; medians of 50) got: 3.74 ms`
