@@ -447,7 +447,7 @@ const changed = (name, from, to) => {
   return write(path.join(TMP, 'changed', name), text.replace(from, () => to));
 };
 // A Pulse home whose tick-guard says which file it was given, and in which folder.
-const guarded = home => { fs.chmodSync(write(path.join(home, 'bin', 'pulse-plan'), '#!/bin/bash\nprintf "%s|" "$@"; /bin/pwd\n'), 0o755); return home; };
+const guarded = home => { fs.chmodSync(write(path.join(home, 'bin', 'pulse-plan'), '#!/bin/bash\nprintf "%s|" "$@"; /bin/pwd -P\n'), 0o755); return home; };
 
 test('logging leaves the hook\'s shell as it was: every variable and option, the folder, and how it counts and splits', t => {
   if (process.getuid() === 0) return t.skip('root can enter every folder');
@@ -486,6 +486,30 @@ test('after logging, the tick-guard gets the path as it was given, in the folder
     assert.strictEqual(run('pulse home', input('Edit', p, { cwd: at }), { cwd: at }).stdout, `tickguard|${p}|${at}`, p);
   }
   assert.deepStrictEqual(logged(path.join(at, 'pulse home')).map(l => l.file), ['src/PLAN.md', 'PLAN.md', 'src/PLAN.md', 'src/PLAN.md', 'gone/PLAN.md']);
+});
+
+test('a chat\'s folder that is not absolute counts from /, and never holds the hook up', () => {
+  const root = repo('not absolute'), opts = { cwd: root, timeout: 5000 };
+  for (const cwd of ['foo', 'src/x', '~/p']) {
+    for (const there of [false, true]) {                                   // and when the folder the hook began in has one of that name
+      if (there) fs.mkdirSync(path.join(root, cwd), { recursive: true });
+      const { r, lines } = edit('a.py', { cwd }, opts);
+      assert.deepStrictEqual([r.stdout, r.stderr, lines], ['', '', []], cwd);
+    }
+    const [l, ...more] = edit('a.py', { cwd: `${root.slice(1)}/${cwd}` }, opts).lines;
+    assert.deepStrictEqual([l.key, l.file, more], [mapKey(root).key, `${cwd}/a.py`, []]);
+  }
+});
+
+test('a PWD that is relative, or goes up from a link, leaves the tick-guard in the folder the hook began in', () => {
+  const at = path.join(repo('odd PWD'), 'src'), file = path.join(repo('odd PWD edited'), 'PLAN.md'), link = path.join(TMP, 'odd PWD link');
+  fs.mkdirSync(path.join(at, 'in'), { recursive: true });
+  fs.symlinkSync(path.join(at, 'in'), link);
+  for (const PWD of ['.', './', 'in/..', `${link}/..`]) {
+    const home = guarded(newHome());
+    assert.strictEqual(run(home, input('Edit', file), { cwd: at, env: { PWD } }).stdout, `tickguard|${file}|${at}`, PWD);
+    assert.deepStrictEqual(logged(home).map(l => l.file), ['PLAN.md'], PWD);
+  }
 });
 
 test('a fault in the logging, or a full disk, neither ends the hook nor reaches Claude', () => {
