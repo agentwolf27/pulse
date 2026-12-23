@@ -34,10 +34,13 @@ function replay(suite, ...args) {
 test('eval --baseline', () => replay('baseline', '--baseline'));
 for (const s of SUITES) test(`eval --suite ${s}`, () => replay(s, '--suite', s));
 
-test('every suite in the eval.js usage line is run here', () => {
-  const m = /usage: node lib\/eval\.js --baseline \| --suite ([\w|-]+)/.exec(fs.readFileSync(EVAL, 'utf8'));
-  assert.ok(m, 'usage line not found in lib/eval.js');
-  assert.deepStrictEqual(m[1].split('|').sort(), [...SUITES].sort());
+test('every suite eval.js can run is run here, and is in its usage line', () => {
+  const src = fs.readFileSync(EVAL, 'utf8');
+  const map = /const run = \{([^}]*)\}\[SUITE\]/.exec(src), usage = /usage: node lib\/eval\.js --baseline \| --suite ([\w|-]+)/.exec(src);
+  assert.ok(map && usage, 'the map of suites or the usage line was not found in lib/eval.js');
+  const keys = map[1].split(',').map(k => k.split(':')[0].replace(/['"\s]/g, '')).filter(Boolean);
+  assert.deepStrictEqual(keys.sort(), ['baseline', ...SUITES].sort());
+  assert.deepStrictEqual(usage[1].split('|').sort(), [...SUITES].sort());
 });
 
 test('a run that failed, checked nothing or never finished is not a pass', () => {

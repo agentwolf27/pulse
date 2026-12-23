@@ -174,7 +174,8 @@ node --test
 
 Run it from the repo root with Node 18 or newer. The tests use no network and no model, and never
 read your real chats: they replay small demo chats and check the plan and `VERIFY` code on
-throwaway files. The same command runs on every pull request, on Node 18 and 22.
+throwaway files. Keep the checkout outside temp folders and `.claude/worktrees/`, where Pulse sees no
+separate project. The same command runs on every pull request, on Node 18 and 22.
 
 ## Layout
 

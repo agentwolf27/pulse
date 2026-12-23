@@ -12,13 +12,15 @@ const TMP = fs.mkdtempSync(path.join(__dirname, 'tmp-'));
 process.on('exit', () => fs.rmSync(TMP, { recursive: true, force: true }));
 process.env.HOME = path.join(TMP, 'home');   // before plan.js loads: it reads the home folder once
 
-const { parsePlan, parseTasks, projectFor } = require('../lib/plan.js');
+const { parsePlan, parseTasks, planFor, projectFor } = require('../lib/plan.js');
 
 function write(file, text) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); }
 function repo(name) {
   const root = path.join(TMP, name);
   fs.mkdirSync(path.join(root, '.git'), { recursive: true });
   write(path.join(root, 'PLAN.md'), '- [ ] one\n');
+  const got = projectFor(root);
+  assert.strictEqual(got && got.root, root, 'run the tests from a checkout outside temp folders, ~/.claude and .claude/worktrees');
   return root;
 }
 const phases = p => p.phases.map(({ name, done, half, total, pct }) => ({ name, done, half, total, pct }));
@@ -49,8 +51,8 @@ test('plan: only the outermost checkboxes count when nested', () => {
   assert.deepStrictEqual([p.done, p.total, p.pct], [2, 3, 67]);
 });
 
-test('plan: "Done looks like" is counted, "Done", "Non-goals" and dated entries are not', () => {
-  const p = parsePlan('## Done looks like\n- [x] a\n- [ ] b\n- [ ] c\n- [ ] d\n\n## Done\n- [x] old\n\n## Non-goals\n- [ ] never\n\n## 2026-02-28 — me\n- [x] log\n');
+test('plan: "Done looks like" is counted, "Done", "Non-goals", dated entries and review rounds are not', () => {
+  const p = parsePlan('## Done looks like\n- [x] a\n- [ ] b\n- [ ] c\n- [ ] d\n\n## Done\n- [x] old\n\n## Non-goals\n- [ ] never\n\n## 2026-02-28 — me\n- [x] log\n\n### tester · round 2\n- [ ] argued\n');
   assert.deepStrictEqual(phases(p), [{ name: 'Done looks like', done: 1, half: 0, total: 4, pct: 25 }]);
   assert.strictEqual(p.pct, 25);
 });
@@ -69,7 +71,7 @@ test('plan: a long document with a few checkboxes is refused, unless it is marke
   const doc = '## Build\n- [x] a\n- [ ] b\n- [ ] c\n' + 'A line of prose.\n'.repeat(36);
   const p = parsePlan(doc);
   assert.deepStrictEqual([p.countable, p.why], [false, '3 checkboxes in 40 lines — they read as prose, not a plan']);
-  assert.strictEqual(parsePlan(doc + '<!-- pulse -->\n').countable, true);
+  for (const mark of ['<!-- pulse -->', 'pulse: track']) assert.strictEqual(parsePlan(doc + mark + '\n').countable, true, mark);
   assert.strictEqual(parsePlan(doc.split('\n').slice(0, 37).join('\n')).countable, true);   // 3 in 37 is just over 8%
 });
 
@@ -122,6 +124,30 @@ test('tasks: rows in code fences are ignored', () => {
   assert.deepStrictEqual([t.total, t.pct, t.why], [0, null, 'no task rows']);
 });
 
+test('tasks: a Blocked row is open work under a known heading', () => {
+  const t = parseTasks(`## Blocked\n${HEAD}| 1 | a | user | \`true\` |\n`);
+  assert.deepStrictEqual([t.open, t.unrecognised, t.items[0].state], [1, 0, 'blocked']);
+});
+
+// ---------------------------------------------------------------- planFor
+test('PLAN.md drives the number, TASKS.md when the plan is too thin, neither when both are', () => {
+  const rows = k => '## Done\n' + '| 1 | a | user | `true` |\n'.repeat(k), boxes = k => '- [ ] a\n'.repeat(k);
+  const source = (name, plan, tasks) => {
+    const root = repo(name);
+    write(path.join(root, 'PLAN.md'), plan); write(path.join(root, 'TASKS.md'), tasks);
+    const p = planFor(root);
+    return [p.source, p.pct, p.why];
+  };
+  assert.deepStrictEqual(source('both', boxes(3), rows(3)), ['plan', 0, '']);
+  assert.deepStrictEqual(source('thin-plan', boxes(2), rows(3)), ['tasks', 100, '']);
+  assert.deepStrictEqual(source('both-thin', boxes(2), rows(2)), [null, null, 'only 2 checkboxes']);
+});
+
+test('tasks: fewer than three rows are not a number', () => {
+  const rows = k => parseTasks('## Done\n' + '| 1 | a | user | `true` |\n'.repeat(k));
+  assert.deepStrictEqual([rows(2).countable, rows(2).why, rows(3).countable], [false, 'only 2 task rows', true]);
+});
+
 // ---------------------------------------------------------------- projectFor
 test('project: a folder inside a repo belongs to the repo', () => {
   const root = repo('main-a');
@@ -136,11 +162,11 @@ test('project: a sibling git worktree folds into its main repo', () => {
   assert.deepStrictEqual(projectFor(wt), { root, name: 'main-b', git: true });
 });
 
-test('project: a .claude/worktrees checkout folds into its main repo, even once it is gone', () => {
-  const root = repo('main-c'), wt = path.join(root, '.claude', 'worktrees', 'x');
+for (const at of ['.claude/worktrees', '.claude-worktrees']) test(`project: a ${at} checkout folds into its main repo, even once it is gone`, () => {
+  const name = 'main' + at.replace('/', '-'), root = repo(name), wt = path.join(root, at, 'x');
   write(path.join(wt, '.git'), 'gitdir: unknown\n');   // the path alone decides
   write(path.join(wt, 'PLAN.md'), '- [ ] the worktree has its own copy\n');
-  for (const dir of [wt, path.join(root, '.claude', 'worktrees', 'gone')]) assert.deepStrictEqual(projectFor(dir), { root, name: 'main-c', git: true });
+  for (const dir of [wt, path.join(root, at, 'gone')]) assert.deepStrictEqual(projectFor(dir), { root, name, git: true });
 });
 
 test('project: spaces, quotes and unicode in the path', () => {

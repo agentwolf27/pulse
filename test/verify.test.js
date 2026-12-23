@@ -13,11 +13,13 @@ process.on('exit', () => fs.rmSync(TMP, { recursive: true, force: true }));
 process.env.HOME = path.join(TMP, 'home');            // nothing here may reach the real ~/.claude
 process.env.PULSE_HOME = path.join(TMP, 'pulse');
 fs.mkdirSync(process.env.HOME);
+delete process.env.PULSE_NESTED; delete process.env.CI;   // verify.js sets both for the commands it runs
 
 // The real limits are 120 s and 30 s. A timeout test sets `cap` so the same path takes a moment.
 const spawnSync = cp.spawnSync;
+// A folder with no plan of its own resolves to this repo's, whose commands must never run from here.
 let cap = null, asked = null;
-cp.spawnSync = (cmd, args, opts) => { asked = opts.timeout; return spawnSync(cmd, args, cap ? { ...opts, timeout: cap } : opts); };
+cp.spawnSync = (cmd, args, opts) => { assert.ok(opts.cwd.startsWith(TMP), opts.cwd); asked = opts.timeout; return spawnSync(cmd, args, cap ? { ...opts, timeout: cap } : opts); };
 
 const { projectFor } = require('../lib/plan.js');
 const { outcomes, verify, tickguard } = require('../lib/verify.js');
@@ -36,6 +38,9 @@ function project(lines, name = `p${++n}`) {
   return { root, file, body, edit, has: f => fs.existsSync(path.join(root, f)) };
 }
 const statuses = v => v.results.map(r => r.status);
+// `pulse-plan verify`, as you would type it in the project folder.
+const cli = (cwd, ...args) => spawnSync(path.join(__dirname, '..', 'bin', 'pulse-plan'), ['verify', ...args],
+  { cwd, encoding: 'utf8', env: { ...process.env, PATH: `${process.env.PATH}:${path.dirname(process.execPath)}` } });
 
 // ---------------------------------------------------------------- outcomes
 test('outcomes: line, mark, text and command', () => {
@@ -119,12 +124,50 @@ test('verify: spaces, quotes and unicode in the path, the outcome and the comman
   assert.deepStrictEqual([verify(p.root, { apply: true }).ticked, p.body()], [[1], ['- [x] "Été" 日本語 — `test "$(cat \'a b.txt\')" = "é 🚀"`']]);
 });
 
-test('verify: no project, no plan or no checkbox plan is an error, not an empty pass', () => {
+test('verify: no project, no plan or only TASKS.md is an error', () => {
   assert.throws(() => verify('/tmp'), /^Error: not a project: \/tmp$/);
+  const bare = path.join(process.env.HOME, 'bare');   // the search for a plan stops at the home folder
+  fs.mkdirSync(path.join(bare, '.git'), { recursive: true });
+  assert.throws(() => verify(bare), /no checkbox plan to verify/);
   const p = project([]);
   fs.renameSync(p.file, path.join(p.root, 'TASKS.md'));
   fs.writeFileSync(path.join(p.root, 'TASKS.md'), '## Queued\n' + '| 1 | a | user | `true` |\n'.repeat(3));
   assert.throws(() => verify(p.root), /no checkbox plan to verify/);
+});
+
+test('verify: a PLAN.md with no checkboxes is an empty result, not an error', () => {
+  const p = project(['Prose only.']), v = verify(p.root, { apply: true });
+  assert.deepStrictEqual([v.results, v.ticked, v.regressions, p.body()], [[], [], [], ['Prose only.']]);
+  const r = cli(p.root);
+  assert.deepStrictEqual([r.status, r.stdout], [0, 'PLAN.md — 0 outcomes\n\n0 passed · 0 failed · 0 uncheckable\n']);
+});
+
+test('verify: commands see PULSE_NESTED and CI, so nothing they start is tracked or asks', () => {
+  const p = project(['- [ ] a — `test "$PULSE_NESTED $CI" = "1 1"`']);
+  assert.deepStrictEqual(statuses(verify(p.root)), ['passed']);
+  tickguard(p.file); p.edit('[ ] a', '[x] a');
+  assert.strictEqual(tickguard(p.file).passes.length, 1);
+});
+
+test('pulse-plan verify: exits 0 when all pass, 1 when one fails, 2 on an error', () => {
+  const p = project(['- [ ] a — `true`', '- [ ] b — `echo ok > b.txt`']), before = p.body();
+  let r = cli(p.root, '--dry-run');
+  assert.deepStrictEqual([r.status, p.has('b.txt')], [0, false]);
+  r = cli(p.root);
+  assert.deepStrictEqual([r.status, r.stderr, p.has('b.txt'), p.body()], [0, '', true, before]);
+  assert.match(r.stdout, /\n2 passed · 0 failed · 0 uncheckable\n/);
+  p.edit('`true`', '`exit 3`'); r = cli(p.root);
+  assert.deepStrictEqual([r.status, p.body()[1]], [1, before[1]]);
+  assert.match(r.stdout, /failed: exit 3 → exit 3 [^]*\n1 passed · 1 failed · 0 uncheckable\n/);
+  r = cli('/');
+  assert.deepStrictEqual([r.status, r.stdout, r.stderr], [2, '', 'pulse-plan verify: not a project: /\n']);
+});
+
+test('pulse-plan verify --apply: ticks the file and names a regression', () => {
+  const p = project(['- [x] a — `false`', '- [ ] b — `true`']), r = cli(p.root, '--apply');
+  assert.deepStrictEqual([r.status, p.body()], [1, ['- [x] a — `false`', '- [x] b — `true`']]);
+  assert.match(r.stdout, /^⚠ ticked but failing now: 1 /m);
+  assert.match(r.stdout, /^ticked: 2$/m);
 });
 
 test('verify: a plan it cannot read or write is an error, and stays as it was', () => {
@@ -159,6 +202,20 @@ test('tickguard: a refused command is not run', () => {
   tickguard(p.file); p.edit('[ ] a', '[x] a');
   const r = tickguard(p.file);
   assert.deepStrictEqual([r.unchecked.map(i => i.text), r.failures, p.has('a.txt')], [['a'], [], false]);
+});
+
+test('tickguard: runs the command in the project folder, not the plan\'s', () => {
+  const p = project(['- [ ] a — `test -f here.txt`']), file = path.join(p.root, 'docs', 'PLAN.md');
+  fs.writeFileSync(path.join(p.root, 'here.txt'), ''); fs.mkdirSync(path.dirname(file)); fs.renameSync(p.file, file);
+  tickguard(file); fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('[ ]', '[x]'));
+  assert.strictEqual(tickguard(file).passes.length, 1);
+});
+
+test('tickguard: runs four commands at most', () => {
+  const p = project([1, 2, 3, 4, 5, 6].map(i => `- [ ] t${i} — \`echo x >> ran.txt\``));
+  tickguard(p.file); fs.writeFileSync(p.file, fs.readFileSync(p.file, 'utf8').replace(/\[ \]/g, '[x]'));
+  tickguard(p.file);
+  assert.strictEqual(fs.readFileSync(path.join(p.root, 'ran.txt'), 'utf8'), 'x\n'.repeat(4));
 });
 
 test('tickguard: a command that hits the time limit is flagged', () => {
