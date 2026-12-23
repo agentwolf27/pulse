@@ -20,8 +20,14 @@ mkdir -p "$STATE_DIR"
 input=$(cat)
 [ -z "$input" ] && exit 0
 
-IFS=$'\x1f' read -r ev sid tp cwd < <(printf '%s' "$input" \
-  | jq -r '[.hook_event_name//"", .session_id//"", .transcript_path//"", .cwd//""] | join("")')
+# One jq call for every field. The tool and its path end in a NUL, as a path can hold a newline; `id` and `chat`
+# are the edit log's, already JSON, and null when missing, not text or too long.
+{ IFS= read -r -d '' tool; IFS= read -r -d '' fp; IFS=$'\x1f' read -r id chat ev sid tp cwd; } < <(printf '%s' "$input" \
+  | jq -r 'def text: strings | split("\u0000") | join("");
+      def short: (strings | select(. != "") | @json | select(utf8bytelength <= 66)) // "null";
+      ((.tool_name | text) // "") + "\u0000"
+      + ((.tool_input | objects | .file_path // .notebook_path | text) // "") + "\u0000"
+      + ([(.tool_use_id | short), (.session_id | short), .hook_event_name//"", .session_id//"", .transcript_path//"", .cwd//""] | join(""))')
 [ -z "$sid" ] && exit 0
 
 state="$STATE_DIR/$sid.json"
@@ -244,6 +250,80 @@ scan_transcript() {
   log "scan +${added}B edits=$(jq -r .edits <<<"$summary") tests=$(jq -r .tests <<<"$summary") last=$(jq -r '.last_tool.name // "-"' <<<"$summary") health=$(jq -r '.health.state' "$state")"
 }
 
+# find_checkout DIR — set top, root and wt for a physical folder, as mapKey in lib/map.js does: change one,
+# change both. Fails without git. It reads .git files itself; asking git would take too long.
+find_checkout() {
+  local d=$1 link='' main t w
+  until [ -d "$d/.git" ] || [ -f "$d/.git" ]; do [ -n "$d" ] || return 1; d=${d%/*}; done
+  top=$d root=$d wt=''
+  [ -d "$d/.git" ] && return 0
+  IFS= read -r -d '' link < "$d/.git"
+  case $link in *gitdir:*) link=${link#*gitdir:} ;; *) return 0 ;; esac
+  link=${link#"${link%%[![:space:]]*}"}; link=${link%"${link##*[![:space:]]}"}
+  case $link/ in
+    */.git/worktrees/*) main=${link%%/.git/worktrees/*} ;;
+    */.git/*) main=$link/; main=${main%%/.git/*} ;;
+    *) return 0 ;;
+  esac
+  case $main in '') return 0 ;; /*) ;; *) main=$d/$main ;; esac       # a submodule's .git holds a relative path
+  # a .git file that leads nowhere: the folder stands for itself
+  cd "$main" && [ "$PWD" != "$d" ] && { [ -d .git ] || [ -f .git ]; } && cd -P . || return 0
+  root=${PWD%/}
+  case $link in */.git/worktrees/*) wt=${link#*/.git/worktrees/}; wt=${wt%%[/$'\r\n']*} ;; esac
+  case $link in */.git/modules/*|*/.git/*/modules/*)                  # a submodule: a folder of the checkout it sits in
+    case $link in /*) ;; *) link=$d/$link ;; esac
+    [ -e "$link/commondir" ] && return 0                              # a worktree of one is a checkout of its own
+    main=$root t=$top w=$wt
+    find_checkout "${d%/*}" && [ "$root" = "$main" ] || { top=$t root=$main wt=$w; } ;;
+  esac
+}
+
+# to_json TEXT — set `json` to TEXT as a JSON string.
+to_json() {
+  local i h c
+  json=${1//\\/\\\\}; json=${json//\"/\\\"}
+  case $json in *[[:cntrl:]]*)
+    for ((i = 1; i < 32; i++)); do printf -v h '%02x' "$i"; printf -v c "\\x$h"; json=${json//"$c"/\\u00$h}; done ;;
+  esac
+  json="\"$json\""
+}
+
+# log_edit — add this edit to its project's edit log, for the project map. No git, no log.
+#   map/<key>/edits-<month>.jsonl   {"id","at","tool","chat","wt","file"}, under 512 bytes a line, so that one
+#   write is one whole line; key, wt and file (relative to the checkout) are what mapKey gives.
+# "file":null is an edit that can't be placed. map/keys holds "<key> <root>" lines: starting md5 is most of what
+# logging costs, so it is asked once per project. The file can be deleted at any time.
+# Run it in a subshell: it changes folder, and counts in bytes.
+log_edit() {
+  local LC_ALL=C IFS=/ dir='' name=${fp##*/} part top root wt key='' new='' json file log=$PULSE_HOME line
+  case $name in ''|.|..) return ;; esac
+  case $fp in /*) ;; *) fp=${cwd:-$PWD}/$fp ;; esac
+  case $log in /*) ;; *) log=$PWD/$log ;; esac
+  set -f                                                              # .. goes by name, before links: as in node
+  for part in ${fp%/*}; do case $part in ''|.) ;; ..) dir=${dir%/*} ;; *) dir=$dir/$part ;; esac; done
+  until cd "${dir:-/}"; do name=${dir##*/}/$name dir=${dir%/*}; done   # gone: the nearest folder still there
+  cd -P . || return
+  dir=${PWD%/}
+  find_checkout "$dir" || return
+  while IFS= read -r line; do [ "${line:33}" != "${root:-/}" ] || { key=${line:0:32}; break; }; done < "$log/map/keys"
+  if [ -z "$key" ]; then
+    new=${root:-/}
+    while [ "$new" != "${new%$'\n'}" ]; do new=${new%$'\n'}; done      # $( ) drops trailing newlines, so the key does too
+    key=$(/sbin/md5 -q -s "$new") && [ -n "$key" ] || return
+  fi
+  file=${dir#"$top"}/$name; to_json "${file#/}"; file=$json
+  case ${root##*/} in *[\"\\[:cntrl:]]*) file=null ;; esac
+  to_json "$wt"; wt=$json
+  log=$log/map/$key
+  [ -d "$log" ] || mkdir -p "$log"
+  case $new$root in "$root"|*$'\n'*) ;; *) printf '%s %s\n' "$key" "$new" >> "${log%/*}/keys" ;; esac
+  local form='{"id":%s,"at":"%s","tool":"%s","chat":%s,"wt":%s,"file":%s}'
+  printf -v line "$form" "$id" "$ts" "$tool" "$chat" "$wt" "$file"
+  [ ${#line} -lt 511 ] || printf -v line "$form" "$id" "$ts" "$tool" "$chat" "$wt" null
+  [ ${#line} -lt 511 ] || printf -v line "$form" "$id" "$ts" "$tool" "$chat" null null
+  printf '%s\n' "$line" >> "$log/edits-${ts%-*}.jsonl"
+}
+
 case "$ev" in
   SessionStart)
     [ -f "$state" ] || init_state
@@ -332,7 +412,6 @@ case "$ev" in
 
   PostToolUse)
     [ -f "$state" ] || init_state
-    tool=$(printf '%s' "$input" | jq -r '.tool_name // ""')
     if [ "$tool" = "TodoWrite" ]; then
       todos=$(printf '%s' "$input" | jq -c '.tool_input.todos // []')
       prev_health=$(jq -r '.health.state // "active"' "$state")
@@ -361,10 +440,10 @@ case "$ev" in
         | .updated_at = $ts
       ' --arg ts "$ts"
       log "answered"
-    elif [ "$tool" = "Edit" ] || [ "$tool" = "Write" ] || [ "$tool" = "MultiEdit" ]; then
+    elif [ "$tool" = "Edit" ] || [ "$tool" = "Write" ] || [ "$tool" = "MultiEdit" ] || [ "$tool" = "NotebookEdit" ]; then
+      ( log_edit ) >/dev/null 2>&1
       # Tick-guard: Claude just edited a plan file. If it ticked an outcome, run that outcome's
       # VERIFY now and, when the check fails, say so in-turn. Pulse never unticks — it refuses to believe.
-      fp=$(printf '%s' "$input" | jq -r '.tool_input.file_path // .tool_input.notebook_path // ""')
       case "$(basename "$fp")" in
         PLAN.md|ROADMAP.md|PLANNING.md|MILESTONES.md|TODO.md|tasks.md)
           if [ -x "$PULSE_HOME/bin/pulse-plan" ] && [ ! -f "$PULSE_HOME/verify.off" ]; then

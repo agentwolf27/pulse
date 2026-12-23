@@ -3,8 +3,12 @@
 # Backs up ~/.claude/settings.json, merges in the statusline + the hooks (never
 # touching your other keys), and symlinks ~/.claude/pulse/bin to this folder so
 # a checkout path with spaces or colons never appears in a config string.
+#   ./install.sh --hooks-only   only back up settings.json and merge the hooks; nothing is linked, copied or started
 set -euo pipefail
 export PATH="/usr/bin:/bin:$PATH"
+
+hooks_only=false
+case "$*" in '') ;; --hooks-only) hooks_only=true ;; *) echo "usage: ./install.sh [--hooks-only]" >&2; exit 2 ;; esac
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PULSE_HOME="$HOME/.claude/pulse"
@@ -12,33 +16,40 @@ SETTINGS="$HOME/.claude/settings.json"
 HOOK='~/.claude/pulse/bin/pulse-hook'
 STATUS='~/.claude/pulse/bin/pulse-status'
 
-mkdir -p "$PULSE_HOME/state"
-chmod +x "$HERE"/bin/*
-ln -sfn "$HERE/bin" "$PULSE_HOME/bin"
+if ! $hooks_only; then
+  mkdir -p "$PULSE_HOME/state"
+  chmod +x "$HERE"/bin/*
+  ln -sfn "$HERE/bin" "$PULSE_HOME/bin"
+fi
 
-[ -f "$SETTINGS" ] || printf '{}\n' > "$SETTINGS"
+mkdir -p "$HOME/.claude"
+grep -q '[^[:space:]]' "$SETTINGS" 2>/dev/null || printf '{}\n' > "$SETTINGS"
+# jq can exit 0 and print nothing for JSON that is cut short, which would leave an empty file
+jq -es 'length == 1 and (.[0] | type == "object")' "$SETTINGS" >/dev/null 2>&1 \
+  || { echo "$SETTINGS is not a valid JSON object; left as it was" >&2; exit 1; }
 backup="$SETTINGS.pulse-backup.$(date +%Y%m%d-%H%M%S)"
 cp "$SETTINGS" "$backup"
 
 prev_status=$(jq -r '.statusLine.command // empty' "$SETTINGS")
-if [ -n "$prev_status" ] && [ "$prev_status" != "$STATUS" ]; then
+if ! $hooks_only && [ -n "$prev_status" ] && [ "$prev_status" != "$STATUS" ]; then
   echo "note: replacing an existing statusLine command ($prev_status) — it is kept in the backup"
 fi
 
 tmp=$(mktemp)
-jq --arg h "$HOOK" --arg s "$STATUS" '
+jq --arg h "$HOOK" --arg s "$STATUS" --argjson only "$hooks_only" '
   # add our entry for an event+matcher unless one with our command is already there
   def ensure(ev; m):
     .hooks[ev] = ((.hooks[ev] // []) as $arr
       | if any($arr[]; ((.matcher // null) == m) and ((.hooks // []) | any(.command == $h))) then $arr
         else $arr + [ ({ hooks: [ { type: "command", command: $h } ] } + (if m == null then {} else { matcher: m } end)) ]
         end);
-  .statusLine = { type: "command", command: $s }
+  (if $only then . else .statusLine = { type: "command", command: $s } end)
   | .hooks = (.hooks // {})
   | ensure("SessionStart"; null)
   | ensure("UserPromptSubmit"; null)
   | ensure("PostToolUse"; "TodoWrite")
   | ensure("PostToolUse"; "Edit|Write|MultiEdit")
+  | ensure("PostToolUse"; "NotebookEdit")   # its own entry: an older install has the one above, and must not fire twice
   | ensure("PreToolUse"; "AskUserQuestion")
   | ensure("PostToolUse"; "AskUserQuestion")
   | ensure("Notification"; "permission_prompt|elicitation_dialog")
@@ -47,6 +58,7 @@ jq --arg h "$HOOK" --arg s "$STATUS" '
   | ensure("SessionEnd"; null)
 ' "$SETTINGS" > "$tmp"
 mv -f "$tmp" "$SETTINGS"
+if $hooks_only; then echo "merged the hooks into $SETTINGS (backup: $backup)"; exit 0; fi
 
 dash_url=$("$HERE/bin/pulse-dash" start 2>&1 | sed 's/^pulse dashboard: //')
 

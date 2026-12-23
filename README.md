@@ -39,7 +39,8 @@ cd pulse
 - starts the dashboard at `http://127.0.0.1:7788`.
 
 Pulse appears in sessions you start after installing. `./uninstall.sh` removes exactly what the
-installer added and leaves your session state in `~/.claude/pulse/state`.
+installer added and leaves your session state in `~/.claude/pulse/state` and your edit logs in
+`~/.claude/pulse/map`. `./install.sh --hooks-only` does only the backup and the hooks.
 
 ### The menu bar (SwiftBar)
 
@@ -137,11 +138,12 @@ templates for `PLAN.md`, `TASKS.md`, `PROGRESS.md` and `DECISIONS.md` are in `te
 
 - **Hooks** (`bin/pulse-hook`) run on `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop`,
   `PreCompact` and `SessionEnd`. Each one reads the hook JSON, updates the session's state file and
-  exits. The hooks never block Claude, make no network calls, and always exit 0. On `Stop`, the hook
+  exits. An edit to a file in a git repo also adds a line to that repo's edit log, with the file's
+  path and none of its text. The hooks never block Claude, make no network calls, and always exit 0. On `Stop`, the hook
   reads only the transcript bytes added since the last run and forks the analyser into the
   background.
 - **State** is kept in `~/.claude/pulse/state/<session_id>.json` and written atomically. All runtime
-  data (state, logs, the cost ledger) stays in `~/.claude/pulse` and never in this repo.
+  data (state, logs, edit logs, the cost ledger) stays in `~/.claude/pulse` and never in this repo.
 - **The statusline** (`bin/pulse-status`) reads that one file and prints two lines in about 20 ms.
 - **The analyser** (`lib/analyze.js`) compresses the recent turns and asks Haiku for a goal card.
   Phase names stay fixed, a phase's percentage never goes down, and the overall number drops by at
