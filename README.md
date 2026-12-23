@@ -166,6 +166,16 @@ tail -f ~/.claude/pulse/pulse.log
 
 The last command prints the prompt the analyser would send, without calling a model.
 
+## Tests
+
+```bash
+node --test
+```
+
+Run it from the repo root with Node 18 or newer. The tests use no network and no model, and never
+read your real chats: they replay small demo chats and check the plan and `VERIFY` code on
+throwaway files. The same command runs on every pull request, on Node 18 and 22.
+
 ## Layout
 
 ```
@@ -188,6 +198,7 @@ commands/           /pulse · /pulse-review · /plan-md · /verify · /state · 
 skills/             house-files · plan-together
 agents/             plan-reviewer
 templates/          PLAN.md · TASKS.md · PROGRESS.md · DECISIONS.md
+test/               the tests, run by node --test
 install.sh          merge into ~/.claude/settings.json, start the dashboard
 uninstall.sh        remove exactly what install.sh added
 ```
