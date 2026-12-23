@@ -164,6 +164,9 @@ test('the guards find a trace of the fixture, and say when they could not look',
     at('added-one', p => fs.writeFileSync(path.join(p, one + '.jsonl'), file));
     at('added-two', p => fs.writeFileSync(path.join(p, two + '.jsonl'), file));
     at('added-inside', p => fs.writeFileSync(path.join(p, 'log'), two));
+    const deep = path.join(fx.repo, 'vendor', 'api');   // a repo inside a repo
+    fs.mkdirSync(path.join(deep, '.git'), { recursive: true });
+    at('added-nested', p => fs.writeFileSync(path.join(p, require('crypto').createHash('md5').update(deep).digest('hex') + '.jsonl'), file));
     at('shut-file', p => fs.writeFileSync(path.join(p, 'log'), 'x', { mode: 0 }));
     at('shut-folder', p => fs.chmodSync(p, 0));
     const os = require('os'), real = os.userInfo;
@@ -173,7 +176,7 @@ test('the guards find a trace of the fixture, and say when they could not look',
   if (fs.existsSync(shut)) fs.chmodSync(shut, 0o755);
   const got = Object.fromEntries(r.stdout.split(/^== /m).slice(1).map(b => [b.split('\n')[0], b]));
   const want = { missing: null, clean: null, 'key-name': '.jsonl"', 'key-folder': '/map/', 'slug-name': '/map/-', 'key-inside': '(inside)', 'path-inside': '(inside)', 'old-date': '(inside)',
-    'added-one': '.jsonl"', 'added-two': '.jsonl"', 'added-inside': '(inside)',
+    'added-one': '.jsonl"', 'added-two': '.jsonl"', 'added-inside': '(inside)', 'added-nested': '.jsonl"',
     'shut-file': 'cannot read', 'shut-folder': 'cannot read', 'by-default': '/key-name/' };
   assert.deepStrictEqual(Object.keys(got), Object.keys(want), r.stdout + r.stderr);
   for (const [name, text] of Object.entries(want)) {

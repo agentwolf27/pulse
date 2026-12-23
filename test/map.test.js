@@ -91,6 +91,12 @@ test('a worktree reached through a link to its repo gives the physical path', ()
   assert.deepStrictEqual(mapKey(wt), { key: bashKey(root), root, wt: 'w', top: wt });
 });
 
+test('a worktree inside a repo that is itself in a folder named modules is no submodule', () => {
+  const root = repo('modules', 'shop'), wt = path.join(root, 'side');
+  write(path.join(wt, '.git'), `gitdir: ${root}/.git/worktrees/w\n`);
+  assert.deepStrictEqual(mapKey(path.join(wt, 'a.py')), { key: bashKey(root), root, wt: 'w', top: wt });
+});
+
 test('a .git file with CRLF, trailing spaces or a relative path still leads to the repo', () => {
   const root = repo('ends', 'shop'), wt = path.join(TMP, 'ends', 'wt');
   for (const at of [root, '../shop']) for (const end of ['', '\n', '\r\n', '  \n', ' \r\n']) {
@@ -99,60 +105,34 @@ test('a .git file with CRLF, trailing spaces or a relative path still leads to t
   }
 });
 
-test('a removed worktree beside its repo: known until git prunes it, then null', () => {
-  for (const name of ['rm', `rm o'dd "ü\\`, 'rm new\nline']) {
-    const { root, wt } = linked(name), file = path.join(wt, 'src', 'a.py'), want = { ...mapKey(root), wt: 'shop-wt-side', top: wt };
-    fs.rmSync(wt, { recursive: true });
-    for (const p of [wt, file]) assert.deepStrictEqual(mapKey(p), want, p);
-    assert.strictEqual(mapKey(wt + '2'), null);                      // a name that only starts the same
-    fs.symlinkSync(path.dirname(wt), path.join(TMP, `to ${name}`));
-    assert.deepStrictEqual(mapKey(path.join(TMP, `to ${name}`, 'shop-wt-side', 'a.py')), want);
-    git(root, 'worktree', 'prune');
-    assert.strictEqual(mapKey(file), null);
-  }
-});
-
-test('a removed worktree beside its repo, both inside another repo', () => {
-  const { root, wt } = linked('around'), around = path.join(TMP, 'around'), file = path.join(wt, 'a.py');
+test('a removed worktree counts for the nearest repo still around it, or for none', () => {
+  const { root, wt } = linked('rm'), around = path.join(TMP, 'rm'), inside = path.join(root, '.claude', 'worktrees', 'fix');
+  git(root, 'worktree', 'add', '-q', '-b', 'fix', inside);
+  for (const d of [wt, inside]) fs.rmSync(d, { recursive: true });   // git still has a record of both
+  for (const p of [wt, path.join(wt, 'src', 'a.py')]) assert.strictEqual(mapKey(p), null, p);
+  assert.deepStrictEqual(mapKey(path.join(inside, 'a.py')), mapKey(root));
   git(around, 'init', '-q', '--template=');
-  fs.rmSync(wt, { recursive: true });
-  assert.deepStrictEqual(mapKey(file), { ...mapKey(root), wt: 'shop-wt-side', top: wt });
-  assert.deepStrictEqual(mapKey(path.join(around, 'gone', 'a.py')), mapKey(around));
-  git(root, 'worktree', 'prune');
-  assert.deepStrictEqual(mapKey(file), mapKey(around));              // nothing tells it from a folder of the outer repo's own
+  assert.deepStrictEqual(mapKey(path.join(wt, 'a.py')), { key: bashKey(around), root: around, wt: '', top: around });
 });
 
-test('a removed worktree inside its repo keeps its name until git prunes it', () => {
-  const { root } = linked('inside-rm'), wt = path.join(root, '.claude', 'worktrees', 'fix');
-  git(root, 'worktree', 'add', '-q', '-b', 'fix', wt);
-  write(path.join(wt, 'left.py'));
-  fs.rmSync(path.join(wt, '.git'));                                  // the folder is still there: a plain folder of the repo
-  for (const f of ['left.py', 'gone.py']) assert.deepStrictEqual(mapKey(path.join(wt, f)), mapKey(root), f);
-  fs.rmSync(path.join(root, '.claude'), { recursive: true });
-  assert.deepStrictEqual(mapKey(path.join(wt, 'a.py')), { ...mapKey(root), wt: 'fix', top: wt });
+test('a removed worktree never goes to a copy of its repo', () => {
+  const { root, wt } = linked('copied');
+  assert.strictEqual(spawnSync('/bin/cp', ['-R', root, root + '-copy']).status, 0);
+  git(root, 'worktree', 'remove', wt);
+  assert.strictEqual(mapKey(path.join(wt, 'a.py')), null);
 });
 
-test('a removed worktree is found through another worktree of the same repo, and past broken neighbours', () => {
-  const root = repo('far', 'shop'), by = path.join(TMP, 'far-wts'), gone = path.join(by, 'b');
-  write(path.join(by, 'a', '.git'), `gitdir: ${root}/.git/worktrees/a\n`);
-  write(path.join(by, 'broken', '.git'), 'gitdir: /no/such/repo/.git/worktrees/x\n');
-  write(path.join(root, '.git', 'worktrees', 'a', 'gitdir'), `${by}/a/.git\n`);
-  write(path.join(root, '.git', 'worktrees', 'b', 'gitdir'), '../../../../../far-wts/b/.git\n');   // as with worktree.useRelativePaths
-  fs.mkdirSync(path.join(root, '.git', 'worktrees', 'empty'));
-  assert.deepStrictEqual(mapKey(path.join(gone, 'a.py')), { ...mapKey(root), wt: 'b', top: gone });
-});
-
-test('a removed worktree that two repos claim is nobody\'s; one inside another goes to the inner one\'s repo', () => {
-  const one = repo('claims', 'one'), two = repo('claims', 'two'), gone = path.join(TMP, 'claims', 'gone');
-  repo('claims');
-  const claim = (root, top) => write(path.join(root, '.git', 'worktrees', 'w', 'gitdir'), `${top}/.git\n`);
-  claim(one, gone); claim(two, gone);
-  assert.strictEqual(mapKey(path.join(gone, 'a.py')), null);
-  claim(two, path.join(gone, 'in'));
-  assert.strictEqual(mapKey(path.join(gone, 'a.py')).root, one);
-  assert.strictEqual(mapKey(path.join(gone, 'in', 'a.py')).root, two);
-  claim(two, gone); claim(one, path.join(gone, 'in'));
-  assert.strictEqual(mapKey(path.join(gone, 'in', 'a.py')).root, one);
+test('a folder deleted where a worktree of another repo once was counts for its own repo', () => {
+  const site = repo('site'), shop = path.join(site, 'tools', 'shop'), build = path.join(site, 'tools', 'build');
+  fs.mkdirSync(shop, { recursive: true });
+  git(shop, 'init', '-q', '--template=');
+  git(shop, 'commit', '-q', '--allow-empty', '-m', 'one');
+  git(shop, 'worktree', 'add', '-q', '-b', 'side', build);
+  fs.rmSync(build, { recursive: true });
+  const file = write(path.join(build, 'a.py'));
+  assert.deepStrictEqual(mapKey(file), mapKey(site));
+  fs.rmSync(build, { recursive: true });
+  assert.deepStrictEqual(mapKey(file), mapKey(site));
 });
 
 test('a worktree of a bare repo, or of one whose .git is kept elsewhere, has its own key', () => {
@@ -176,6 +156,7 @@ test('a repo inside .github, with its worktrees and submodules, is its own', () 
   assert.deepStrictEqual(mapKey(path.join(outer, 'sub', 'a.py')), want);
   for (const at of [wt, path.join(outer, 'sub-wt')]) {               // a worktree of the submodule is a checkout of its own
     write(path.join(at, '.git'), `gitdir: ${outer}/.git/modules/sub/worktrees/w\n`);
+    write(path.join(outer, '.git', 'modules', 'sub', 'worktrees', 'w', 'commondir'), '../..\n');
     assert.deepStrictEqual(mapKey(path.join(at, 'a.py')), { ...want, top: at });
   }
   const moved = path.join(repo('dots-other'), 'sub');                // a submodule moved into another repo
@@ -195,6 +176,10 @@ test('a repo inside another is its own; a submodule counts for the repo it is pa
   assert.strictEqual(mapKey(path.join(outer, 'vendor', 'a.py')).root, outer);
   write(path.join(sub, '.git'), 'gitdir: ../../.git/modules/libs/sub\n');
   assert.deepStrictEqual(mapKey(path.join(sub, 'a.py')), mapKey(outer));
+  for (const at of ['worktrees/x', 'libs/worktrees/x', 'modules/x']) {   // names that look like git's own
+    write(path.join(outer, at, '.git'), `gitdir: ${outer}/.git/modules/${at}\n`);
+    assert.deepStrictEqual(mapKey(path.join(outer, at, 'a.py')), mapKey(outer), at);
+  }
   const wt = path.join(TMP, 'outer-wt');   // in a worktree of the outer repo, that worktree is the checkout
   write(path.join(wt, '.git'), `gitdir: ${outer}/.git/worktrees/outer-wt\n`);
   write(path.join(wt, 'libs', 'sub', '.git'), `gitdir: ${outer}/.git/worktrees/outer-wt/modules/libs/sub\n`);
