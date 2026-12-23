@@ -12,7 +12,7 @@ const TMP = fs.mkdtempSync(path.join(__dirname, 'tmp-'));
 process.on('exit', () => fs.rmSync(TMP, { recursive: true, force: true }));
 process.env.HOME = path.join(TMP, 'home');   // before plan.js loads: it reads the home folder once
 
-const { parsePlan, parseTasks, planFor, projectFor } = require('../lib/plan.js');
+const { gitRoot, parsePlan, parseTasks, planFor, projectFor } = require('../lib/plan.js');
 
 function write(file, text) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); }
 function repo(name) {
@@ -167,6 +167,28 @@ for (const at of ['.claude/worktrees', '.claude-worktrees']) test(`project: a ${
   write(path.join(wt, '.git'), 'gitdir: unknown\n');   // the path alone decides
   write(path.join(wt, 'PLAN.md'), '- [ ] the worktree has its own copy\n');
   for (const dir of [wt, path.join(root, at, 'gone')]) assert.deepStrictEqual(projectFor(dir), { root, name, git: true });
+});
+
+test('git root: what a .git file says, for repos, worktrees and submodules', () => {
+  const plain = repo('root-plain'), at = path.join(TMP, 'root-file');
+  assert.strictEqual(gitRoot(plain), plain);
+  assert.strictEqual(gitRoot(TMP), null);
+  for (const [link, want] of [
+    // these answers are the live product's, and stay as they were
+    ['/r/shop/.git/worktrees/x', '/r/shop'], ['/r/my shop/.git/worktrees/x', '/r/my shop'], ['../shop/.git/worktrees/x', '../shop'],
+    ['../../.git/modules/libs/sub', '../..'], ['/r/outer/.git/modules/sub', '/r/outer'], ['/r/outer/.git/modules/sub/worktrees/x', '/r/outer'],
+    ['/r/outer/.git/worktrees/x/modules/sub', '/r/outer'], ['/r/shop/.git', '/r/shop'], ['/r/.github/shop/.git/worktrees/x', '/r/.github/shop'],
+    ['/r/bare.git/worktrees/x', at], ['/r/store/apart', at], ['', at],
+    // .git must be the folder's whole name
+    ['/r/holder/.gitstore', at], ['/r/.gitstore/apart/worktrees/x', at], ['/r/.github/outer/.git/modules/sub', '/r/.github/outer'],
+    ['/r/.github/outer/.git/modules/sub/worktrees/x', '/r/.github/outer'], ['../../.github/x/.git/modules/sub', '../../.github/x'],
+    // and a folder's name can hold a newline
+    ['/r/new\nline/.git/worktrees/x', '/r/new\nline'], ['/r/last\n/.git/modules/sub', '/r/last\n'],
+  ]) for (const end of ['\n', '', '\r\n', '  \n']) {
+    write(path.join(at, '.git'), `gitdir: ${link}${end}`);
+    assert.strictEqual(gitRoot(at), want, JSON.stringify(link + end));
+  }
+  for (const text of ['', '\n', 'gitdir:', 'gitdir:\r\n', 'junk']) { write(path.join(at, '.git'), text); assert.strictEqual(gitRoot(at), at, JSON.stringify(text)); }
 });
 
 test('project: spaces, quotes and unicode in the path', () => {

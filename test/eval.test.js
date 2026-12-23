@@ -16,6 +16,9 @@ const SUITES = ['health', 'needs-you', 'number', 'modes', 'goal', 'phases', 'cos
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'pulse-test-home-'));
 process.on('exit', () => fs.rmSync(HOME, { recursive: true, force: true }));
 
+// Every map suite must end with these.
+const GUARDS = ['no network calls', 'no trace of the fixture under the real ~/.claude/pulse'];
+
 // What is wrong with a run, or '' when it is good.
 function problem(suite, { status, stdout, stderr }) {
   const out = stdout || '';
@@ -29,6 +32,7 @@ function problem(suite, { status, stdout, stderr }) {
 function replay(suite, ...args) {
   const r = spawnSync(process.execPath, [EVAL, ...args], { encoding: 'utf8', timeout: 120000, env: { ...process.env, HOME } });
   assert.strictEqual(problem(suite, r), '');
+  if (suite.startsWith('map-')) for (const g of GUARDS) assert.ok(r.stdout.includes(`\nPASS  ${g}\n`), `${suite} never ran the guard "${g}"`);
 }
 
 test('eval --baseline', () => replay('baseline', '--baseline'));
@@ -105,13 +109,13 @@ test('the fixture goes when a suite ends or throws, and stays with --keep', () =
   } finally { for (const d of [dir, ...leftovers().map(f => path.join(TMP, f))]) fs.rmSync(d, { recursive: true, force: true }); }
 });
 
-test('the fixture goes on Ctrl-C', async () => {
+for (const [sig, status] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) test(`the fixture goes on ${sig === 'SIGINT' ? 'Ctrl-C' : sig}`, async () => {
   // Only this child is signalled, by its own id.
   const child = spawn(process.execPath, ['-e', wrap(FX + 'await new Promise(r => setTimeout(r, 30000));'), 'x'], { env: environ() });
   let out = '';
-  child.stdout.on('data', d => { out += d; if (/^DIR .+\n/m.test(out)) child.kill('SIGINT'); });
+  child.stdout.on('data', d => { out += d; if (/^DIR .+\n/m.test(out)) child.kill(sig); });
   const [code, signal] = await new Promise(r => child.on('exit', (...a) => r(a)));
-  assert.deepStrictEqual([code, signal], [130, null], out);
+  assert.deepStrictEqual([code, signal], [status, null], out);
   assert.strictEqual(fs.existsSync(dirOf(out)), false);
   assert.deepStrictEqual(leftovers(), []);
 });
@@ -154,6 +158,12 @@ test('the guards find a trace of the fixture, and say when they could not look',
     at('key-inside', p => fs.writeFileSync(path.join(p, 'log'), 'x ' + fx.key + ' y'));
     at('path-inside', p => fs.writeFileSync(path.join(p, 'log'), JSON.stringify({ cwd: fx.wt })));
     at('old-date', p => { const f = path.join(p, 'log'); fs.writeFileSync(f, fx.key); fs.utimesSync(f, 1, 1); });
+    const api = ['one', 'two'].map(d => path.join(fx.dir, d, 'api')), file = JSON.stringify({ file: 'src/a.py' });
+    for (const d of api) fs.mkdirSync(path.join(d, '.git'), { recursive: true });   // repos a suite adds, with no word to the fixture
+    const [one, two] = api.map(d => require('crypto').createHash('md5').update(d).digest('hex'));
+    at('added-one', p => fs.writeFileSync(path.join(p, one + '.jsonl'), file));
+    at('added-two', p => fs.writeFileSync(path.join(p, two + '.jsonl'), file));
+    at('added-inside', p => fs.writeFileSync(path.join(p, 'log'), two));
     at('shut-file', p => fs.writeFileSync(path.join(p, 'log'), 'x', { mode: 0 }));
     at('shut-folder', p => fs.chmodSync(p, 0));
     const os = require('os'), real = os.userInfo;
@@ -163,6 +173,7 @@ test('the guards find a trace of the fixture, and say when they could not look',
   if (fs.existsSync(shut)) fs.chmodSync(shut, 0o755);
   const got = Object.fromEntries(r.stdout.split(/^== /m).slice(1).map(b => [b.split('\n')[0], b]));
   const want = { missing: null, clean: null, 'key-name': '.jsonl"', 'key-folder': '/map/', 'slug-name': '/map/-', 'key-inside': '(inside)', 'path-inside': '(inside)', 'old-date': '(inside)',
+    'added-one': '.jsonl"', 'added-two': '.jsonl"', 'added-inside': '(inside)',
     'shut-file': 'cannot read', 'shut-folder': 'cannot read', 'by-default': '/key-name/' };
   assert.deepStrictEqual(Object.keys(got), Object.keys(want), r.stdout + r.stderr);
   for (const [name, text] of Object.entries(want)) {
