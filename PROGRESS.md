@@ -75,3 +75,11 @@ The GitHub workflow's first run, on PR 6, passed on both Node versions, and its 
 61 tests really ran.
 
 Evidence: `gh pr checks add-tests-ci` → `Node 18 pass 27s`, `Node 22 pass 19s`, exit 0; the job logs → `# tests 61 # pass 61 # fail 0 # skipped 0` on v18.20.8 and on v22.24.0
+
+## 2026-12-23 — claude (lead), hand-over at about 02:35
+- Pushed, waiting for the owner to merge: PR 5 (`plan-installed-copy`, 334de6b) and PR 6 (`add-tests-ci`, 602206a: 61 tests pass on Node 22 and 18, here and on GitHub).
+- In progress: task 11, the verifier fixes, on `fix-verifier-gaps`, on top of 602206a. Not reviewed or pushed.
+- Next: the lead runs the full suite on that commit, a fresh opus reviewer checks it, then push and PR into `dev`. After that, the Project map: the shared harness (item 0), then the edit log (item 1), placement (item 5) and boxes (item 3), one reviewed batch at a time.
+- Open for the owner: merge PRs 5 and 6, confirm or drop the freeze (task 4), what a bare test run covers (task 7), sign Claude in (task 5).
+
+Evidence: none — a hand-over; the test results are in the two entries above
