@@ -259,3 +259,23 @@ and is logged. Not tested: a full disk (the tests use a size limit instead). `/v
 lacks these files, so the checks were run in the worktree.
 
 Evidence: `node --test test/state-file.test.js` → `# tests 20 # pass 20 # fail 0 # skipped 0`, exit 0; before the fix, 13 of the first 16 tests failed; `node --test` over the tracked tests at 984460a → `# tests 195 # pass 195 # fail 0 # skipped 0`, exit 0, on Node 22.16.0 and again on 18.17.0; `node lib/eval.js --suite map-log` → `16 passed, 0 failed`, exit 0, on both, `the log adds 3 ms at most (12.1 ms with it, 11.4 without; medians of 50)` on 22.16.0 and `10.9 ms with it, 10.4 without` on 18.17.0
+
+## 2026-12-24 — claude (lead; builder opus, reviewer opus)
+Task 22 is fixed on `hook-delete-char`, which starts from `chat-state-safe`; not pushed. The fault was wider than filed.
+bash 3.2 puts a mark of its own, 0x01, before some characters while it handles text. In Shift JIS, and in GBK, Big5 and
+EUC, the last byte of a letter such as `Å` takes the mark along. A plain space after `Å` was enough to lose an event, and
+`pulse-goal goal "x Å b"` was cut in two, with a part of it run as a jq filter.
+
+The hook and `pulse-goal` now treat text as bytes, and what they start gets the user's own setting. A fresh reviewer first
+said "not ready": with `LC_ALL` set, `pulse-goal` no longer found the chat of a folder such as `日本`. Fixed, with a test;
+folders with an accent or an emoji in their name are now found too, which they were not before. Then "ready".
+
+Old and new hooks gave the same state, edit log, output and exit code in the reviewer's 1,440 cases before that fix and
+200 after it. Only `pulse.log` differed, in 30 and 20; the ones looked at differ in a length now counted in bytes. An
+edit took 11.3 ms, 11.5 before.
+
+Left as it is: `pulse-goal` does not find the chat of a folder with a newline in its name. Not caught by a test:
+`en_US.UTF-8` in place of the C locale. Filed, not fixed: tasks 26 and 27. `/verify` runs in the main checkout, which
+lacks these files, so the checks were run in the worktree.
+
+Evidence: `node --test test/map-log.test.js` → `# tests 59 # pass 59 # fail 0 # skipped 0`, exit 0; `node --test` over the tracked tests at e5bea46 → `# tests 200 # pass 200 # fail 0 # skipped 0`, exit 0, on Node 22.16.0 and again on 18.17.0; `node lib/eval.js --suite map-log` → `16 passed, 0 failed`, exit 0, on both, `the log adds 3 ms at most (11.0 ms with it, 10.4 without; medians of 50)` on 22.16.0 and `12.8 ms with it, 12.0 without` on 18.17.0
