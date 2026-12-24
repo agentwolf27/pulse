@@ -37,7 +37,7 @@ function replay(t, suite, ...args) {
 }
 
 test('eval --baseline', t => replay(t, 'baseline', '--baseline'));
-for (const s of SUITES) test(`eval --suite ${s}`, t => replay(t, s, '--suite', s, ...(s.startsWith('map-') ? ['--partial'] : [])));
+for (const s of SUITES) test(`eval --suite ${s}`, t => replay(t, s, '--suite', s));
 
 test('every suite eval.js can run is run here, and is in its usage line', () => {
   const src = fs.readFileSync(EVAL, 'utf8');
@@ -114,11 +114,10 @@ test('the edit log\'s 3 ms limit fails a run everywhere but on GitHub, which pri
 });
 
 // Run as GitHub runs it, whatever this machine is. The replay above runs map-log with this machine's own settings.
-for (const [s, n] of [['map-fixture', 2], ['map-log', 1]]) test(`eval --suite ${s} fails while its checks are pending`, () => {
-  const r = spawnSync(process.execPath, [EVAL, '--suite', s], { encoding: 'utf8', env: environ(GITHUB) });
-  assert.strictEqual(r.status, 1, r.stdout + r.stderr);
-  assert.match(r.stdout, new RegExp(`^${s}: [1-9]\\d* passed, 0 failed, ${n} pending$`, 'm'));
-  if (s === 'map-log') assert.match(r.stdout, /^INFO {2}3 ms limit not enforced on GitHub: the log added -?\d+\.\d\d ms \(\d+\.\d ms with it, \d+\.\d without; medians of 50\)$/m);
+test('eval --suite map-log passes on GitHub, and prints the time', () => {
+  const r = spawnSync(process.execPath, [EVAL, '--suite', 'map-log'], { encoding: 'utf8', env: environ(GITHUB) });
+  assert.strictEqual(problem('map-log', r), '');
+  assert.match(r.stdout, /^INFO {2}3 ms limit not enforced on GitHub: the log added -?\d+\.\d\d ms \(\d+\.\d ms with it, \d+\.\d without; medians of 50\)$/m);
 });
 
 test('the fixture goes when a suite ends or throws, and stays with --keep', () => {
@@ -163,7 +162,7 @@ test('the fixture uses none of this machine\'s git settings', () => {
   for (const h of ['pre-commit', 'post-checkout']) fs.writeFileSync(path.join(hooks, h), `#!/bin/bash\ntouch "${ran}"\n`, { mode: 0o755 });
   const conf = path.join(home, '.gitconfig');
   fs.writeFileSync(conf, `[user]\n\tname = Somebody\n\temail = somebody@example.com\n[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = /usr/bin/false\n[core]\n\thooksPath = ${hooks}\n`);
-  const r = spawnSync(process.execPath, [EVAL, '--suite', 'map-fixture', '--partial'], { encoding: 'utf8',
+  const r = spawnSync(process.execPath, [EVAL, '--suite', 'map-fixture'], { encoding: 'utf8',
     env: environ({ HOME: home, GIT_CONFIG_GLOBAL: conf, GIT_CONFIG_SYSTEM: conf, GIT_DIR: stray, GIT_AUTHOR_NAME: 'Somebody' }) });
   assert.strictEqual(problem('map-fixture', r), '');
   assert.deepStrictEqual([ran, stray].filter(f => fs.existsSync(f)), []);
