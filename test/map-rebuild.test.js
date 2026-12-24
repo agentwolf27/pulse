@@ -112,17 +112,17 @@ test('the line is the hook\'s for worktrees, submodules, links and what is gone'
   assert.deepStrictEqual([got.length, got.filter(l => l.wt === 'side').length], [files.length, 3]);
 });
 
-test('the time, the month and the folder are those of the result; the call\'s when it has none', () => {
+test('the time, the month, the folder and the chat are those of the result; the call\'s when it has none', () => {
   const root = repo('times'), f = fresh(), other = repo('times other');
   chat(f.chats, 'slug/one.jsonl', [
     call('a', 'a.py', { cwd: other, timestamp: '2026-12-31T23:59:58.000Z' }), result('a', { cwd: root, timestamp: '2027-01-01T00:00:00.999Z' }),
     call('b', 'b.py', { cwd: root, timestamp: '2026-12-31T23:59:59.999Z' }), result('b', { cwd: undefined, timestamp: undefined, sessionId: undefined }),
-    call('zone', 'c.py', { cwd: root }), result('zone', { cwd: root, timestamp: '2027-01-01T01:00:00+09:00' }),
+    call('zone', 'c.py', { cwd: root }), result('zone', { cwd: root, timestamp: '2027-01-01T01:00:00+09:00', sessionId: 'chat-2' }),
     call('no folder', `${root.slice(1)}/d.py`, { cwd: undefined }), result('no folder', { cwd: undefined }),
     ...[null, 7, 'soon', undefined].flatMap(timestamp => [call(`time ${timestamp}`, `${root}/e.py`, { timestamp }), result(`time ${timestamp}`, { timestamp })])]);
   rebuild(f);
-  const { key } = mapKey(root), line = (id, time, file) => `{"id":"${id}","at":"${time}","tool":"Edit","chat":"chat-1","wt":"","file":"${file}"}\n`;
-  assert.deepStrictEqual(logs(f.home), { [`${key}/edits-2026-12.jsonl`]: line('b', '2026-12-31T23:59:59Z', 'b.py') + line('zone', '2026-12-31T16:00:00Z', 'c.py'), [`${key}/edits-2027-01.jsonl`]: line('a', '2027-01-01T00:00:00Z', 'a.py') });
+  const { key } = mapKey(root), line = (id, time, file, chat = 'chat-1') => `{"id":"${id}","at":"${time}","tool":"Edit","chat":"${chat}","wt":"","file":"${file}"}\n`;
+  assert.deepStrictEqual(logs(f.home), { [`${key}/edits-2026-12.jsonl`]: line('b', '2026-12-31T23:59:59Z', 'b.py') + line('zone', '2026-12-31T16:00:00Z', 'c.py', 'chat-2'), [`${key}/edits-2027-01.jsonl`]: line('a', '2027-01-01T00:00:00Z', 'a.py') });
 });
 
 test('an edit that failed, was denied or has no result is not logged; nor is anything but a chat\'s own records', () => {
@@ -138,11 +138,16 @@ test('an edit that failed, was denied or has no result is not logged; nor is any
 
 test('chats and their subagents are read, and nothing else; the total counts them', () => {
   const file = path.join(repo('where'), 'a.py'), f = fresh();
-  const here = ['s1/one.jsonl', 's1/one/subagents/agent-1.jsonl', 's2/gone/subagents/agent-2.jsonl', 's2/empty.jsonl'];
-  const not = ['top.jsonl', 's1/one.json', 's1/one/subagents/notes.jsonl', 's1/one/agent-3.jsonl', 's1/one/subagents/deep/agent-4.jsonl', 's1/one/subagents/agent-5.meta.json'];
+  const here = ['s1/one.jsonl', 's1/one/subagents/agent-1.jsonl', 's2/gone/subagents/agent-2.jsonl', 's1/one/subagents/workflows/wf-1/agent-3.jsonl', 's1/one/subagents/a/b/c/agent-4.jsonl', 's2/empty.jsonl'];
+  const not = ['top.jsonl', 's1/one.json', 's1/one/subagents/notes.jsonl', 's1/one/agent-5.jsonl', 's1/one/subagents/agent-6.meta.json', 's1/one/subagents/workflows/wf-1/journal.jsonl', 's1/one/workflows/agent-7.jsonl', '../away/agent-8.jsonl'];
   for (const p of [...here, ...not]) chat(f.chats, p, p.includes('empty') ? [] : both(p, file));
-  assert.deepStrictEqual(rebuild(f), { done: 4, total: 4 });
-  assert.deepStrictEqual(ids(f.home), here.slice(0, 3).sort());
+  // Linked folders: one that leads out, one that leads back up, and a whole subagents folder.
+  const link = (to, at) => { const p = path.join(f.chats, at); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.symlinkSync(to, p); };
+  link(path.join(f.chats, '..', 'away'), 's1/one/subagents/out');
+  link('..', 's1/one/subagents/workflows/up');
+  link(path.join(f.chats, '..', 'away'), 's2/three/subagents');
+  assert.deepStrictEqual(rebuild(f), { done: 6, total: 6 });
+  assert.deepStrictEqual(ids(f.home), here.slice(0, 5).sort());
   assert.deepStrictEqual(rebuild({ ...f, chats: path.join(TMP, 'no such folder') }), { done: 0, total: 0 });
 });
 
@@ -150,7 +155,8 @@ test('an id in several chats, or several times in one, is logged once, for the o
   const file = path.join(repo('twice'), 'a.py'), f = fresh(), as = (sessionId, records) => records.map(r => ({ ...r, sessionId }));
   const first = chat(f.chats, 'z/first.jsonl', as('first', [...both('a', file), ...both('a', file)]));
   chat(f.chats, 'a/resumed.jsonl', as('resumed', [...both('a', file), ...both('b', file)]));
-  fs.utimesSync(first, 1e9, 1e9);   // macOS moves the birth time back with it
+  fs.utimesSync(first, 1e9, 1e9);   // macOS moves the birth time back with it,
+  fs.utimesSync(first, 4e9, 4e9);   // but not forward: this chat was begun first, and gone on with last
   rebuild(f);
   assert.deepStrictEqual(lines(f.home).map(l => [l.id, l.chat]), [['a', 'first'], ['b', 'resumed']]);
 });
@@ -182,6 +188,7 @@ test('deleted logs come back the same, and nothing else in the Pulse folder chan
   assert.deepStrictEqual(logs(f.home), first);
   for (const [p, text] of Object.entries(others)) assert.deepStrictEqual([fs.readFileSync(p, 'utf8'), fs.statSync(p).mtimeMs], [text, 1e12], p);
   assert.deepStrictEqual([fs.readdirSync(f.home).sort(), fs.readdirSync(path.join(f.home, 'state'))], [['map', 'state'], ['chat-1.json']]);
+  assert.deepStrictEqual([fs.readdirSync(path.join(f.home, 'map')).sort(), fs.readdirSync(dir).sort()], [[mapKey(root).key, 'keys'], ['edits-2026-03.jsonl', 'edits-2026-04.jsonl', 'verify-2026-03.jsonl']]);
 });
 
 const pipe = p => { fs.mkdirSync(path.dirname(p), { recursive: true }); assert.strictEqual(spawnSync('/usr/bin/mkfifo', [p], { timeout: 30000 }).status, 0); };
@@ -230,6 +237,28 @@ test('a log that can\'t be written, or read back, stops nothing else and is left
   chat(f.chats, 'slug/one.jsonl', both('bad', path.join(bad, 'a.py')));
   write(path.join(f.home, 'map'), 'a file');
   assert.deepStrictEqual(rebuild(f), { done: 1, total: 1 });
+});
+
+test('a log whose last line has no newline keeps it, and the next edit gets a line of its own', () => {
+  const root = repo('cut log'), { key } = mapKey(root), whole = '{"id":"a","at":"2026-03-01T00:00:00Z","tool":"Edit","chat":"chat-1","wt":"","file":"a.py"}';
+  for (const [text, added] of [[whole, ['b', 'c']], [whole.slice(0, 40), ['a', 'b', 'c']], [`${whole}\n`, ['b', 'c']], ['', ['a', 'b', 'c']]]) {
+    const f = fresh(), log = write(path.join(f.home, 'map', key, 'edits-2026-03.jsonl'), text);
+    chat(f.chats, 'slug/one.jsonl', ['a', 'b', 'c'].flatMap(id => both(id, path.join(root, `${id}.py`))));
+    rebuild(f);
+    const got = fs.readFileSync(log, 'utf8'), start = text && !text.endsWith('\n') ? `${text}\n` : text;
+    assert.ok(got.startsWith(start) && got.endsWith('\n'), got);
+    assert.deepStrictEqual(got.slice(start.length, -1).split('\n').map(l => JSON.parse(l).id), added, text);
+    rebuild(f);
+    assert.strictEqual(fs.readFileSync(log, 'utf8'), got);
+  }
+});
+
+test('every file it opens is closed again', () => {
+  const root = repo('handles'), f = fresh();
+  for (let i = 0; i < 40; i++) chat(f.chats, `slug/${i}.jsonl`, both(`id-${i}`, path.join(root, 'a.py')));
+  const r = spawnSync(process.execPath, ['-e', `const open = () => require('fs').readdirSync('/dev/fd').length, { rebuildEdits } = require(${JSON.stringify(MAP)}), before = open();
+    console.log(JSON.stringify([rebuildEdits().done, open() - before]))`], { env: environ({ PULSE_HOME: f.home, PULSE_TRANSCRIPTS: f.chats }), cwd: TMP, encoding: 'utf8', timeout: 30000 });
+  assert.deepStrictEqual([r.stdout, ids(f.home).length], ['[40,0]\n', 40], r.stderr);
 });
 
 test('nothing is written into a pipe that somebody is reading', () => {
