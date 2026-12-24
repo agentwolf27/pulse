@@ -184,3 +184,24 @@ notices (the two medians swapped, and the line that passes the figure to GitHub'
 tasks 3, 14 and 18, which are merged but still listed as queued. Not known yet: GitHub's own result.
 
 Evidence: `node --test` over the tracked tests at 3786512 → `# tests 144 # pass 144 # fail 0 # skipped 0`, exit 0, on Node 22.16.0 and again on 18.17.0; `node lib/eval.js --suite map-log --partial` → `PASS the log adds 3 ms at most (10.8 ms with it, 10.2 without; medians of 50)`, `14 passed, 0 failed, 1 pending`, exit 0
+
+## 2026-12-24 — claude (lead; builder opus, reviewer opus)
+The edit log can now be rebuilt from old chats: `rebuildEdits` in `lib/map.js`. That was the missing
+half of Project map item 1 and the last two checks of item 0, so both are ticked. Nothing runs it yet:
+starting it from the dashboard, with progress and a lock, is item 6. The log is still not live on this
+Mac, because the installed copy has not been synced.
+
+A fresh reviewer found the first version, b338ed4, not ready, although its 158 tests passed: it never
+read the chats of workflow agents, which sit some folders deeper. My brief had named only two places to
+look. A log cut off in the middle of a line also spoiled the next edit added to it, and four deliberate
+breaks went unnoticed. All are fixed in e2bdc7d, each with a test, and the same reviewer found it ready.
+
+A trial over this Mac's own chats, written to a scratch folder, read 1,445 files in 9.0 s and logged
+3,746 of 6,643 successful edits. The other 2,897 are in folders with no git repo around them now, most
+of them deleted, so the rebuild can't place them. It is a cache with that limit, not a full history.
+
+Left as they are: the rebuild logs a few edits the hook drops, such as one holding half of an emoji
+(task 20); an edit whose id can't be stored is left out; a log file that is a link is followed. D2 tells
+people to run `map-log` with `--partial`; it is no longer needed, and does no harm.
+
+Evidence: `node --test` over the tracked tests at e2bdc7d → 160 pass, 0 fail, exit 0, on Node 22.16.0 and again on 18.17.0; `node lib/eval.js --suite map-log` → 16 passed, exit 0, on both, the log adding 0.6 ms (10.5 ms with it, 9.9 without); `node lib/eval.js --suite map-fixture` → `13 passed, 0 failed`, exit 0
