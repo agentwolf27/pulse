@@ -302,6 +302,7 @@ to_json() {
 # reading costs too: 100 lines take about 2.5 ms, 200 would take 5. A project beyond them asks md5 each time, for
 # 1 ms more. The file can be deleted at any time, and is when a line is too long to be ours.
 # Neither file is touched when it is not a plain one: a pipe would make the hook wait for ever.
+# rebuildEdits in lib/map.js writes the same line from old chats: change one, change both.
 # Call it through log_apart: it changes folder and fp.
 log_edit() {
   local LC_ALL=C IFS=/ dir='' globs=$- name=${fp##*/} part top root wt repo key='' new='' json file log=$PULSE_HOME line='' keys n=0
