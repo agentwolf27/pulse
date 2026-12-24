@@ -453,7 +453,8 @@ test('logging leaves the hook\'s shell as it was: every variable and option, the
   if (process.getuid() === 0) return t.skip('root can enter every folder');
   const call = '      log_apart >/dev/null 2>&1\n', out = path.join(TMP, 'shell');
   // These change by themselves, or are bash's own notes on the last command.
-  const tell = f => `      { set; export -p; shopt; echo "$- \${#two} $(printf '<%s>' $split) $(echo /et[c])"; /bin/pwd; /usr/bin/stat -f %i .; } 2>&1 | grep -Ev '^(_|BASH_REMATCH|PIPESTATUS|RANDOM|SECONDS|LINENO|BASH_LINENO)=' > '${out}.${f}'\n`;
+  // Bash's own errors go to a file of their own: they would race with those of the pwd it has just started.
+  const tell = f => `      { set; export -p; shopt; echo "$- \${#two} $(printf '<%s>' $split) $(echo /et[c])"; /bin/pwd 2>&1; /usr/bin/stat -f %i . 2>&1; } 2> '${out}.${f}.err' | grep -Ev '^(_|BASH_REMATCH|PIPESTATUS|RANDOM|SECONDS|LINENO|BASH_LINENO)=' > '${out}.${f}'\n`;
   const hook = changed('tell', call, `      two=é split='a/b c'\n${tell('before')}${call}${tell('after')}`);
   const { root, wt } = linked('shell'), sub = path.join(root, 'sub');
   write(path.join(sub, '.git'), `gitdir: ${root}/.git/modules/sub\n`);
@@ -471,7 +472,7 @@ test('logging leaves the hook\'s shell as it was: every variable and option, the
     const r = spawnSync('/bin/bash', ['-c', `${go(d)}; exec /bin/bash '${hook}'`], { input: JSON.stringify(input('Edit', file, { cwd: root })), env: environ({ PULSE_HOME: home, ...env }), encoding: 'utf8', timeout: 30000 });
     if (start.startsWith('shut')) fs.chmodSync(d, 0o755);
     assert.deepStrictEqual([r.status, r.stdout], [0, ''], what);
-    const [before, after] = ['before', 'after'].map(f => fs.readFileSync(`${out}.${f}`, 'utf8'));
+    const [before, after] = ['before', 'after'].map(f => fs.readFileSync(`${out}.${f}`, 'utf8') + fs.readFileSync(`${out}.${f}.err`, 'utf8'));
     assert.match(before, /^fp=/m, what);
     assert.strictEqual(after, before, what);
     assert.strictEqual(logged(home).length, count, what);
@@ -615,6 +616,7 @@ test('half an emoji becomes U+FFFD, and everything around it comes through untou
   const cases = { '\\ud83d': '\ufffd', '\\uD83D': '\ufffd', '\\uDbFf': '\ufffd', '\\udc00': '\ufffd', '\\ud83dx': '\ufffdx', '\\ud83d\\u0041': '\ufffdA', '\\ud83d\\\\udc00': '\ufffd\\udc00', '\\ud83d \\ude00': '\ufffd \ufffd',
     '\\ud83d\\ude00': '😀', '\\uD83D\\uDE00': '😀', '\\udbff\\uDFFF': '\u{10ffff}', '😀': '😀', '\\\\ud800': '\\ud800', '\\\\\\ud800': '\\\ufffd', '\\\\\\\\ud800': '\\\\ud800', '\\\\\\\\\\ud800': '\\\\\ufffd',
     '\\\\ud83d\\\\ude00': '\\ud83d\\ude00', '\\\\\\ud83d\\ude00': '\\😀', '\\ud800\\ud800\\udc00': '\ufffd\u{10000}', '\\ud800\\udc00\\ud800': '\u{10000}\ufffd', '\\ud800\\ud801\\udbff': '\ufffd\ufffd\ufffd',
+    '\\uDA00': '\ufffd', '\\uDB00': '\ufffd', '\\uDA00\\uDC00': '\u{90000}', '\\uDB00\\uDFFF': '\u{d03ff}', '\\ud900 \\uda00': '\ufffd \ufffd', '\\ud900\\udd00 \\uda00\\udf00': '\u{50100} \u{90300}',
     '\\ude00\\ud83d': '\ufffd\ufffd', '\\ud7ff\\ue000': '\ud7ff\ue000', '\\ud83d\\n\\t\\"': '\ufffd\n\t"', 'é \\u00e9 \\ufffd': 'é é \ufffd', 'uud83d ud83d': 'uud83d ud83d' };
   for (const [raw, want] of Object.entries(cases)) {
     assert.strictEqual(meant(raw), want, raw);
@@ -628,6 +630,11 @@ test('half an emoji becomes U+FFFD, and everything around it comes through untou
       assert.strictEqual(state(home).cwd, TMP, what);
       assert.strictEqual(r.stdout + r.stderr, '', what);
     }
+  }
+  for (const env of [{ LANG: 'ja_JP.SJIS' }, { LC_ALL: 'ja_JP.SJIS' }]) {   // in Shift JIS, Å would take the backslash after it along
+    const home = newHome();
+    send(home, input('Edit', `${root}/Å@@.py`), `${HALF} Å\\ud83d\\ude00 Å\\\\ud800`, { env });
+    assert.deepStrictEqual(logged(home).map(l => l.file), ['Å\ufffd Å😀 Å\\ud800.py'], JSON.stringify(env));
   }
   const home = newHome();                                                  // the bytes themselves: the same as a rebuild from the saved chats writes
   send(home, input('Edit', `${root}/a@@.py`), HALF);
