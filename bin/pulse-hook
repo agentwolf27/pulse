@@ -102,6 +102,19 @@ notify_transition() {
   ("$PULSE_HOME/bin/pulse-notify" --key "$sid:$cur" "Pulse · $project · $label" "${goal}${detail:+ — $detail}" >/dev/null 2>&1 &)
 }
 
+# mend_lines — stdin to stdout: put U+FFFD for each first half of an emoji without its second. jq 1.6 refuses a line
+# over one, and a chat is one JSON document per line, so the whole line would go uncounted. A second half without its
+# first is left to jq, which makes it U+FFFD itself. Lines with no first half skip the work: it is slow on many backslashes.
+# An escaped backslash and a whole pair must stay: their backslashes are newlines meanwhile, as no line in sed holds one.
+mend_lines() {
+  local nl=$'\\\n' x='[0-9a-fA-F]'
+  LC_ALL=C sed -E '/\\u[dD][89abAB]/!b
+    s/\\\\/'"$nl$nl"'/g
+    s/\\(u[dD][89abAB]'"$x$x"')\\(u[dD][c-fC-F]'"$x$x"')/'"$nl"'\1'"$nl"'\2/g
+    s/\\u[dD][89abAB]'"$x$x"'/\\ufffd/g
+    y/\n/\\/'
+}
+
 # scan_transcript — read only the bytes added since .cursor, summarise them, fold into state.
 scan_transcript() {
   [ -f "$tp" ] || return 0
@@ -123,7 +136,7 @@ scan_transcript() {
   added=$(stat -f%z "$chunk")
   [ "$added" -eq 0 ] && return 0
 
-  summary=$(jq -R -c 'fromjson? // empty' "$chunk" | jq -s -c '
+  summary=$(mend_lines < "$chunk" | jq -R -c 'fromjson? // empty' | jq -s -c '
     def tools:  [ .[] | select(.type=="assistant") | .message.content[]? | select(.type=="tool_use") ];
     def texts:  [ .[] | select(.type=="assistant") | .message.content[]? | select(.type=="text") | .text ];
     def utexts: [ .[] | select(.type=="user") | .message.content
