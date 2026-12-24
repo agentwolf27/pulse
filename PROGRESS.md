@@ -222,3 +222,19 @@ path, the live log and the rebuilt one write different text; also for a path wit
 `/verify` runs in the main checkout, which lacks these files, so the checks were run in the worktree.
 
 Evidence: `node --test` over the tracked tests at 9cd7c36 → `# tests 167 # pass 167 # fail 0 # skipped 0`, exit 0, on Node 22.16.0 and again on 18.17.0; `node lib/eval.js --suite map-log` → `16 passed, 0 failed`, exit 0, on both, `the log adds 3 ms at most (11.1 ms with it, 10.5 without; medians of 50)` on 22.16.0 and `11.6 ms with it, 10.9 without` on 18.17.0; `git grep -q rebuildEdits origin/dev -- lib/map.js` → exit 0
+
+## 2026-12-24 — claude (lead; builder opus, reviewer opus)
+Task 21 is fixed on `hook-stop-emoji`, not pushed. A line of the saved chat that holds the first half of an
+emoji without its second is now counted when the chat stops; before, it was skipped without a word. The hook's
+live input and the saved chat now go through one filter, `mend_lines`, in place of two. On 869 inputs, under
+three text encodings, it gave exactly what the old live filter on `dev` gave.
+
+A fresh reviewer found it ready. It broke the hook in 27 ways and the tests caught 24; the other three change no
+result. It measured a stop on a normal 4 MB chat at about 370 ms, 360 before; with half an emoji in every line,
+460 ms, 270 before.
+
+Three older faults are filed, not fixed: tasks 23, 24 and 25. This fix makes 25 a little easier to reach: `dev`
+skips such a line when it holds half an emoji, and now it blocks the count like any other line of that shape.
+`/verify` runs in the main checkout, which lacks these files, so the checks were run in the worktree.
+
+Evidence: `node --test test/hook-stop.test.js` → `# tests 7 # pass 7 # fail 0 # skipped 0`, exit 0; `node --test` over the tracked tests at f6756d2 → `# tests 175 # pass 175 # fail 0 # skipped 0`, exit 0, on Node 22.16.0 and again on 18.17.0; `node lib/eval.js --suite map-log` → `16 passed, 0 failed`, exit 0, on both, `the log adds 3 ms at most (11.3 ms with it, 10.7 without; medians of 50)` on 22.16.0 and `10.8 ms with it, 10.1 without` on 18.17.0
