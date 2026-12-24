@@ -554,6 +554,138 @@ test('input that is not JSON, or is empty, does nothing', () => {
   }
 });
 
+// ---------------------------------------------------------------- odd text: other encodings, exact limits, half an emoji
+test('a name is cut at its last slash in every language setting', () => {
+  // In Shift JIS the last byte of Å takes the byte after it along, and that is the slash.
+  const root = repo('sjis'), at = path.join(root, 'café Å'), file = write(path.join(at, 'Å café Å.py'));
+  for (const env of [{ LANG: 'ja_JP.SJIS' }, { LC_ALL: 'ja_JP.SJIS' }]) {
+    assert.strictEqual(placed(file, file, {}, { env }).file, 'café Å/Å café Å.py');
+    placed(`${at}/gone Å//./b.py`, path.join(at, 'gone Å', 'b.py'), {}, { env });
+    assert.deepStrictEqual(edit('Å/b.py', { cwd: at }, { env }).lines.map(l => [l.key, l.file]), [[mapKey(root).key, 'café Å/Å/b.py']]);
+    placed(write(path.join(repo('sjis repos', 'Å'), 'Å', 'a.py')), undefined, {}, { env });
+    const home = guarded(newHome()), plan = path.join(at, 'PLAN.md');
+    assert.strictEqual(run(home, input('Edit', plan), { cwd: at, env }).stdout, `tickguard|${plan}|${at}`);
+  }
+});
+
+test('a line in keys counts up to 2,000 bytes exactly; one more and the file starts again', () => {
+  const root = repo('exact line'), e = input('Edit', path.join(root, 'a.py')), mine = `${mapKey(root).key} ${root}\n`;
+  const line = (n, c) => `${'0'.repeat(32)} /${'k'.repeat((n - 34) % Buffer.byteLength(c))}${c.repeat(Math.floor((n - 34) / Buffer.byteLength(c)))}`;
+  for (const c of ['k', 'é']) for (const n of [1999, 2000, 2001]) {
+    const long = line(n, c), ok = n <= 2000, what = `${n} bytes of ${c}`;
+    assert.strictEqual(Buffer.byteLength(long), n);
+    // With md5 giving nothing, only a key found in the file gives a line.
+    for (const [text, found, after] of [[`${long}\n${mine}`, ok, ok ? `${long}\n${mine}` : null], [`${mine}${long}\n`, true, `${mine}${long}\n`], [long, false, ok ? long : null]]) {
+      const home = newHome(), keys = write(path.join(home, 'map', 'keys'), text);
+      run(home, e, { hook: noMd5(), env: { LANG: 'en_US.UTF-8' } });
+      assert.deepStrictEqual(logged(home).map(l => l.key), found ? [mapKey(root).key] : [], what);
+      assert.strictEqual(fs.existsSync(keys) ? fs.readFileSync(keys, 'utf8') : null, after, what);
+    }
+    const home = newHome(), keys = write(path.join(home, 'map', 'keys'), `${long}\n`);
+    run(home, e);
+    assert.strictEqual(fs.readFileSync(keys, 'utf8'), ok ? `${long}\n${mine}` : mine, what);
+  }
+});
+
+test('a repo below somebody\'s .git folder: its worktree is its own, not the outer repo\'s', () => {
+  const outer = repo('below'), { root, wt } = linked(path.join('below', '.git', 'things'));
+  assert.match(fs.readFileSync(path.join(wt, '.git'), 'utf8'), /\/\.git\/things\/.*\/\.git\/worktrees\//);
+  assert.strictEqual(placed(write(path.join(root, 'src', 'a.py'))).wt, '');
+  assert.strictEqual(placed(write(path.join(wt, 'src', 'a.py'))).wt, 'shop-wt-side');
+  assert.strictEqual(mapKey(wt).root, root);
+  // By hand: from outside, further down, and where the outer part looks like git's own records.
+  const inner = at => { const d = path.join(outer, '.git', at, 'shop'); fs.mkdirSync(path.join(d, '.git'), { recursive: true }); return d; };
+  let n = 0;
+  for (const [at, tail] of [['a', 'worktrees/w'], ['a/.git/b', 'worktrees/w'], ['worktrees/x', 'worktrees/w'], ['modules/x', 'worktrees/w'], ['a', 'modules/m'], ['a', '']]) {
+    const dir = path.join(TMP, 'below side', String(++n));
+    write(path.join(dir, '.git'), `gitdir: ${inner(at)}/.git/${tail}\n`);
+    placed(write(path.join(dir, 'a.py')));
+  }
+});
+
+// `raw` goes in as it is where the event says @@: JSON.stringify would write some of these another way.
+const send = (home, e, raw, opts) => run(home, JSON.stringify(e).split('@@').join(raw), opts);
+const state = (home, chat = 'chat-1') => JSON.parse(fs.readFileSync(path.join(home, 'state', `${chat}.json`), 'utf8'));
+// What a JSON text means once it is written as UTF-8: half an emoji becomes U+FFFD, as in a file node writes.
+const meant = raw => Buffer.from(JSON.parse(`"${raw}"`)).toString();
+const HALF = '\\ud83d';
+
+test('half an emoji becomes U+FFFD, and everything around it comes through untouched', () => {
+  const root = repo('halves');
+  const cases = { '\\ud83d': '\ufffd', '\\uD83D': '\ufffd', '\\uDbFf': '\ufffd', '\\udc00': '\ufffd', '\\ud83dx': '\ufffdx', '\\ud83d\\u0041': '\ufffdA', '\\ud83d\\\\udc00': '\ufffd\\udc00', '\\ud83d \\ude00': '\ufffd \ufffd',
+    '\\ud83d\\ude00': '😀', '\\uD83D\\uDE00': '😀', '\\udbff\\uDFFF': '\u{10ffff}', '😀': '😀', '\\\\ud800': '\\ud800', '\\\\\\ud800': '\\\ufffd', '\\\\\\\\ud800': '\\\\ud800', '\\\\\\\\\\ud800': '\\\\\ufffd',
+    '\\\\ud83d\\\\ude00': '\\ud83d\\ude00', '\\\\\\ud83d\\ude00': '\\😀', '\\ud800\\ud800\\udc00': '\ufffd\u{10000}', '\\ud800\\udc00\\ud800': '\u{10000}\ufffd', '\\ud800\\ud801\\udbff': '\ufffd\ufffd\ufffd',
+    '\\ude00\\ud83d': '\ufffd\ufffd', '\\ud7ff\\ue000': '\ud7ff\ue000', '\\ud83d\\n\\t\\"': '\ufffd\n\t"', 'é \\u00e9 \\ufffd': 'é é \ufffd', 'uud83d ud83d': 'uud83d ud83d' };
+  for (const [raw, want] of Object.entries(cases)) {
+    assert.strictEqual(meant(raw), want, raw);
+    // By itself, and beside a half, so that the text is cleaned in any case.
+    for (const new_string of ['fine', HALF]) {
+      const home = newHome(), e = input('Edit', `${root}/@@/a@@.py`), file = `${root}/${want}/a${want}.py`;
+      e.tool_input.new_string = '%%';
+      const r = run(home, JSON.stringify(e).split('@@').join(raw).replace('%%', new_string)), what = `${raw} beside ${new_string}`;
+      assert.deepStrictEqual(logged(home).map(({ key, id, chat, tool, wt, file }) => ({ key, id, chat, tool, wt, file })),
+        [{ key: mapKey(file).key, id: 'toolu_1', chat: 'chat-1', tool: 'Edit', wt: '', file: path.relative(root, file) }], what);
+      assert.strictEqual(state(home).cwd, TMP, what);
+      assert.strictEqual(r.stdout + r.stderr, '', what);
+    }
+  }
+  const home = newHome();                                                  // the bytes themselves: the same as a rebuild from the saved chats writes
+  send(home, input('Edit', `${root}/a@@.py`), HALF);
+  const dir = path.join(home, 'map', mapKey(root).key);
+  assert.ok(fs.readFileSync(path.join(dir, fs.readdirSync(dir)[0])).includes(Buffer.from([0x61, 0xef, 0xbf, 0xbd, 0x2e, 0x70, 0x79])));
+});
+
+test('half an emoji in the text of an edit, or in an id, leaves the line and the state as for any other', () => {
+  const file = write(path.join(repo('half text'), 'PLAN.md'));
+  for (const extra of [{ tool_input: { file_path: file, old_string: '@@', new_string: 'a@@b@@' } }, { tool_input: { file_path: file, content: '@@' }, tool_name: 'Write' }, { tool_response: { '@@': ['@@'] } }]) {
+    const home = guarded(newHome());
+    assert.strictEqual(send(home, input('Edit', file, extra), HALF).stdout, `tickguard|${file}|${TMP}`);
+    assert.deepStrictEqual(logged(home).map(l => [l.key, l.id, l.chat, l.file]), [[mapKey(file).key, 'toolu_1', 'chat-1', 'PLAN.md']]);
+    assert.deepStrictEqual([state(home).session_id, state(home).cwd], ['chat-1', TMP]);
+  }
+  const home = newHome();
+  send(home, input('Edit', file, { tool_use_id: 't@@', session_id: 'c@@' }), HALF);
+  assert.deepStrictEqual(logged(home).map(l => [l.id, l.chat, l.file]), [['t\ufffd', 'c\ufffd', 'PLAN.md']]);
+  assert.strictEqual(state(home, 'c\ufffd').session_id, 'c\ufffd');
+});
+
+test('half an emoji in any other event: the chat\'s state gets the text', () => {
+  const event = (hook_event_name, extra) => ({ hook_event_name, session_id: 'chat-1', transcript_path: '', cwd: TMP, ...extra });
+  const raw = `${HALF} \\ud83d\\ude00 \\\\ud800`, text = '\ufffd 😀 \\ud800';
+  const after = (e, before) => { const home = newHome(); if (before) write(path.join(home, 'state', 'chat-1.json'), JSON.stringify(before)); const r = send(home, e, raw), s = state(home); assert.strictEqual(r.stderr, ''); return { r, s }; };
+  const prompt = after(event('UserPromptSubmit', { prompt: 'hi @@' })).s;
+  assert.deepStrictEqual([prompt.first_prompt, prompt.last_prompt, prompt.turns], [`hi ${text}`, `hi ${text}`, 1]);
+  const todos = [{ content: 'one @@', status: 'completed', activeForm: 'x' }, { content: 'two', status: 'in_progress', activeForm: 'doing @@' }];
+  const list = after(event('PostToolUse', { tool_name: 'TodoWrite', tool_input: { todos } })).s;
+  assert.deepStrictEqual([list.checklist.map(t => t.text), list.now, list.overall], [[`one ${text}`, 'two'], `doing ${text}`, 75]);
+  const ask = after(event('PreToolUse', { tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'which @@?' }] } })).s;
+  assert.deepStrictEqual([ask.waiting_on_you.kind, ask.waiting_on_you.text, ask.health.state], ['ask', `which ${text}?`, 'needs_you']);
+  const note = after(event('Notification', { notification_type: 'permission_prompt', message: 'run @@' })).s;
+  assert.deepStrictEqual([note.waiting_on_you.kind, note.waiting_on_you.text], ['permission', `run ${text}`]);
+  // Stop asks the input whether it is already going on because of a nudge.
+  for (const active of [false, true]) {
+    const { r, s } = after(event('Stop', { stop_hook_active: active, last_assistant_message: '@@' }), { plan_behind: true, stats: { edits: 1 }, health: { state: 'active' } });
+    assert.deepStrictEqual([/looks behind/.test(r.stdout), 'nudged_at' in s], [!active, !active]);
+  }
+  for (const [name, ok] of [['SessionStart', s => s.ended === false], ['PreCompact', s => s.compactions === 1], ['SessionEnd', s => s.ended === true]]) assert.ok(ok(after(event(name, { extra: '@@' })).s), name);
+});
+
+test('megabytes with half an emoji take no seconds, and broken input still does nothing', () => {
+  const file = write(path.join(repo('half big'), 'a.py'));
+  for (const text of ['a line, é and 日本\\n'.repeat(1e5) + HALF, HALF.repeat(3e5), '\\\\'.repeat(1e6) + HALF]) {
+    const home = newHome();
+    send(home, input('Write', file, { tool_input: { file_path: file, content: '@@' } }), text, { timeout: 5000 });
+    assert.deepStrictEqual(logged(home).map(l => l.file), ['a.py']);
+    assert.strictEqual(state(home).cwd, TMP);
+  }
+  const good = JSON.stringify(input('Edit', file, { x: '@@' }));
+  for (const text of [HALF, `not json ${HALF}`, good.replace('@@', HALF).slice(0, -1), good.replace('@@', '\\ud8zz'), good.replace('@@', '\\ud83'), good.replace('@@', '\\\\\\'), `["${HALF}"]`, `"${HALF}"`, `{"x":"${HALF}"}`]) {
+    const home = newHome(), r = run(home, text);
+    assert.strictEqual(r.stdout, '', text);
+    assert.deepStrictEqual([logged(home), fs.readdirSync(path.join(home, 'state'))], [[], []], text);
+  }
+});
+
 test('with no ~/.claude yet, the log goes under it', () => {
   const HOME = path.join(TMP, 'new-home'), file = write(path.join(repo('first'), 'a.py'));
   fs.mkdirSync(HOME);

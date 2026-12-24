@@ -23,12 +23,28 @@ input=$(cat)
 # One jq call for every field. The tool and its path end in a NUL, as a path can hold a newline; `id` and `chat`
 # are the edit log's, already JSON, and null when missing, not text or too long. A path over 2,000 bytes is left
 # out: macOS allows 1,024, and bash would take seconds over it.
-{ IFS= read -r -d '' tool; IFS= read -r -d '' fp; IFS=$'\x1f' read -r id chat ev sid tp cwd; } < <(printf '%s' "$input" \
-  | jq -r 'def text: strings | split("\u0000") | join("");
-      def short: (strings | select(. != "") | @json | select(utf8bytelength <= 66)) // "null";
-      ((.tool_name | text) // "") + "\u0000"
-      + ((.tool_input | objects | .file_path // .notebook_path | text | select(utf8bytelength <= 2000)) // "") + "\u0000"
-      + ([(.tool_use_id | short), (.session_id | short), .hook_event_name//"", .session_id//"", .transcript_path//"", .cwd//""] | join(""))')
+read_fields() {
+  { IFS= read -r -d '' tool; IFS= read -r -d '' fp; IFS=$'\x1f' read -r id chat ev sid tp cwd; } < <(printf '%s' "$input" \
+    | jq -r 'def text: strings | split("\u0000") | join("");
+        def short: (strings | select(. != "") | @json | select(utf8bytelength <= 66)) // "null";
+        ((.tool_name | text) // "") + "\u0000"
+        + ((.tool_input | objects | .file_path // .notebook_path | text | select(utf8bytelength <= 2000)) // "") + "\u0000"
+        + ([(.tool_use_id | short), (.session_id | short), .hook_event_name//"", .session_id//"", .transcript_path//"", .cwd//""] | join(""))')
+}
+
+# mend_input — put U+FFFD for each half of an emoji without its other half: jq 1.6 refuses the whole input over one.
+# An escaped backslash and a whole pair must stay: their backslashes are newlines meanwhile, as no line in sed holds one.
+mend_input() {
+  local nl=$'\\\n' x='[0-9a-fA-F]'
+  input=$(printf '%s' "$input" | LC_ALL=C sed -E 's/\\\\/'"$nl$nl"'/g
+    s/\\(u[dD][89abAB]'"$x$x"')\\(u[dD][c-fC-F]'"$x$x"')/'"$nl"'\1'"$nl"'\2/g
+    s/\\u[dD][89abAB]'"$x$x"'/\\ufffd/g
+    y/\n/\\/')
+}
+
+# Without an id, the input is one jq refused, or not ours: mend it and ask once more. That call tells what is wrong.
+read_fields 2>/dev/null
+[ -n "$sid" ] || { mend_input; read_fields; }
 [ -z "$sid" ] && exit 0
 
 state="$STATE_DIR/$sid.json"
@@ -305,7 +321,8 @@ to_json() {
 # rebuildEdits in lib/map.js writes the same line from old chats: change one, change both.
 # Call it through log_apart: it changes folder and fp.
 log_edit() {
-  local LC_ALL=C IFS=/ dir='' globs=$- name=${fp##*/} part top root wt repo key='' new='' json file log=$PULSE_HOME line='' keys n=0
+  local LC_ALL=C IFS=/ dir='' globs=$- name part top root wt repo key='' new='' json file log=$PULSE_HOME line='' keys n=0
+  name=${fp##*/}                                                      # not above: LC_ALL counts from here on
   case $name in ''|.|..) return ;; esac
   case $fp in /*) ;; *) fp=${cwd:-$PWD}/$fp; [ ${#fp} -le 2000 ] || return ;; esac
   case $log in /*) ;; *) log=$PWD/$log ;; esac
