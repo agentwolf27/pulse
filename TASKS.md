@@ -20,11 +20,10 @@ Outcomes live in `PLAN.md`; this list holds the work around them and does not re
 |---|------|-------|--------|
 | 4 | Confirm or drop the lead's overnight freeze of Project map items 0, 1, 3 and 5 | user | the owner says so in chat; no command can check it |
 | 7 | Decide which boxes a bare test run like `npm test` covers; map items 2, 4, 6, 7 and 11 wait on it | user | the owner decides; recorded in DECISIONS.md |
-| 19 | Merge the PR from `map-rebuild`, the edit log rebuilt from old chats, into `dev`. Run the 3 ms check on this Mac first (D2) | user | `git grep -q rebuildEdits origin/dev -- lib/map.js` exits 0 |
 | 9 | Project map item 5: every edit lands in the right project | builder | `node lib/eval.js --suite map-place` exits 0 |
 | 10 | Project map item 3: folders become boxes | builder | `node lib/eval.js --suite map-boxes` exits 0 |
-| 16 | Edit log: under an old East Asian text encoding (`LANG=ja_JP.SJIS`), an edit in `café Å` logs a wrong file path. In `log_edit`, `name` is set before `LC_ALL=C` takes effect; move it to the next line. Same change: tests for the exact length limit of a `map/keys` line, and for a path holding both `/.git/` and `/.git/worktrees/` | builder | `node --test test/map-log.test.js` exits 0, with those three cases in it |
-| 20 | Hook: when an edit holds half of an emoji (a lone surrogate, such as `\ud800`), jq 1.6 on this Mac refuses the input and the hook does nothing for that edit, map or not. The rebuilt log has it | builder | `node --test test/map-log.test.js` exits 0, with that case in it |
+| 21 | Hook, when a chat stops: `scan_transcript` skips every line of the saved chat that holds the first half of an emoji without its second, so the chat's edit count is too low and it can name the wrong file as the current one | builder | `node --test test/hook-stop.test.js` exits 0, with that case in it (the file does not exist yet) |
+| 22 | Hook: under `LANG=ja_JP.SJIS`, a raw delete character (0x7f) right after `Å` still makes the hook do nothing for that event, as bash changes it while reading the input. Very rare | builder | `node --test test/map-log.test.js` exits 0, with that case in it |
 | 5 | Sign Claude back in, so Pulse's own AI stops being paused: run `claude` in a terminal, then `/login` | user | checked by eye: the dashboard no longer says AI paused |
 | 6 | Signed proof-of-progress receipts: the next piece after the Project map. Noted only, not planned or started | user | nothing to check until it has a plan |
 
@@ -42,3 +41,6 @@ Outcomes live in `PLAN.md`; this list holds the work around them and does not re
 | 18 | Merge PR 9, the map's plan and these files, into `dev`. Merging it confirms the plan's freeze line | user | `git cat-file -e origin/dev:TASKS.md` exits 0 | 2026-12-23 |
 | 13 | Project map item 0: the shared test harness (PR 7), with the two checks that waited for the rebuild | builder | `node lib/eval.js --suite map-fixture` exits 0 | 2026-12-24 |
 | 8 | Project map item 1: the edit log, live (PR 8) and rebuilt from old chats (branch `map-rebuild`) | builder | `node lib/eval.js --suite map-log` exits 0 | 2026-12-24 |
+| 19 | Merge the PR from `map-rebuild`, the edit log rebuilt from old chats, into `dev`. Run the 3 ms check on this Mac first (D2) | user | `git grep -q rebuildEdits origin/dev -- lib/map.js` exits 0 | 2026-12-24 |
+| 16 | Edit log: under an old East Asian text encoding (`LANG=ja_JP.SJIS`), an edit in `café Å` logs a wrong file path. In `log_edit`, `name` is set before `LC_ALL=C` takes effect; move it to the next line. Same change: tests for the exact length limit of a `map/keys` line, and for a path holding both `/.git/` and `/.git/worktrees/` | builder | `node --test test/map-log.test.js` exits 0, with those three cases in it | 2026-12-24 |
+| 20 | Hook: when an edit holds half of an emoji (a lone surrogate, such as `\ud800`), jq 1.6 on this Mac refuses the input and the hook does nothing for that edit, map or not. The rebuilt log has it | builder | `node --test test/map-log.test.js` exits 0, with that case in it | 2026-12-24 |
