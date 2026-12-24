@@ -20,6 +20,20 @@ mkdir -p "$STATE_DIR"
 input=$(cat)
 [ -z "$input" ] && exit 0
 
+# mend_lines — stdin to stdout: put U+FFFD for each first half of an emoji without its second. jq 1.6 refuses a whole
+# JSON text over one: the hook's input, or a line of the chat. No escape spans two lines, so either may come through here.
+# A second half without its first is left to jq, which makes it U+FFFD itself. A line with no first half is passed on as
+# it is: the rest is slow on many backslashes. There, an escaped backslash and a whole pair must stay: their backslashes
+# are newlines meanwhile, as no line in sed holds one.
+mend_lines() {
+  local nl=$'\\\n' x='[0-9a-fA-F]'
+  LC_ALL=C sed -E '/\\u[dD][89abAB]/!b
+    s/\\\\/'"$nl$nl"'/g
+    s/\\(u[dD][89abAB]'"$x$x"')\\(u[dD][c-fC-F]'"$x$x"')/'"$nl"'\1'"$nl"'\2/g
+    s/\\u[dD][89abAB]'"$x$x"'/\\ufffd/g
+    y/\n/\\/'
+}
+
 # One jq call for every field. The tool and its path end in a NUL, as a path can hold a newline; `id` and `chat`
 # are the edit log's, already JSON, and null when missing, not text or too long. A path over 2,000 bytes is left
 # out: macOS allows 1,024, and bash would take seconds over it.
@@ -32,20 +46,9 @@ read_fields() {
         + ([(.tool_use_id | short), (.session_id | short), .hook_event_name//"", .session_id//"", .transcript_path//"", .cwd//""] | join(""))')
 }
 
-# mend_input — put U+FFFD for each first half of an emoji without its second: jq 1.6 refuses the whole input over one.
-# A second half without its first is left to jq, which makes it U+FFFD itself.
-# An escaped backslash and a whole pair must stay: their backslashes are newlines meanwhile, as no line in sed holds one.
-mend_input() {
-  local nl=$'\\\n' x='[0-9a-fA-F]'
-  input=$(printf '%s' "$input" | LC_ALL=C sed -E 's/\\\\/'"$nl$nl"'/g
-    s/\\(u[dD][89abAB]'"$x$x"')\\(u[dD][c-fC-F]'"$x$x"')/'"$nl"'\1'"$nl"'\2/g
-    s/\\u[dD][89abAB]'"$x$x"'/\\ufffd/g
-    y/\n/\\/')
-}
-
 # Without an id, the input is one jq refused, or not ours: mend it and ask once more. That call tells what is wrong.
 read_fields 2>/dev/null
-[ -n "$sid" ] || { mend_input; read_fields; }
+[ -n "$sid" ] || { input=$(printf '%s' "$input" | mend_lines); read_fields; }
 [ -z "$sid" ] && exit 0
 
 state="$STATE_DIR/$sid.json"
@@ -100,19 +103,6 @@ notify_transition() {
   IFS=$'\x1f' read -r project goal detail < <(jq -r '[ (.project // ""), ((.goal // .title // .first_prompt // "") | .[0:60]), (.health.detail // "") ] | join("")' "$state")
   [ -x "$PULSE_HOME/bin/pulse-notify" ] || return 0
   ("$PULSE_HOME/bin/pulse-notify" --key "$sid:$cur" "Pulse · $project · $label" "${goal}${detail:+ — $detail}" >/dev/null 2>&1 &)
-}
-
-# mend_lines — stdin to stdout: put U+FFFD for each first half of an emoji without its second. jq 1.6 refuses a line
-# over one, and a chat is one JSON document per line, so the whole line would go uncounted. A second half without its
-# first is left to jq, which makes it U+FFFD itself. Lines with no first half skip the work: it is slow on many backslashes.
-# An escaped backslash and a whole pair must stay: their backslashes are newlines meanwhile, as no line in sed holds one.
-mend_lines() {
-  local nl=$'\\\n' x='[0-9a-fA-F]'
-  LC_ALL=C sed -E '/\\u[dD][89abAB]/!b
-    s/\\\\/'"$nl$nl"'/g
-    s/\\(u[dD][89abAB]'"$x$x"')\\(u[dD][c-fC-F]'"$x$x"')/'"$nl"'\1'"$nl"'\2/g
-    s/\\u[dD][89abAB]'"$x$x"'/\\ufffd/g
-    y/\n/\\/'
 }
 
 # scan_transcript — read only the bytes added since .cursor, summarise them, fold into state.

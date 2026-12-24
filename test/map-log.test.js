@@ -656,6 +656,14 @@ test('half an emoji in the text of an edit, or in an id, leaves the line and the
   assert.strictEqual(state(home, 'c\ufffd').session_id, 'c\ufffd');
 });
 
+test('an input written over several lines is mended on each of them', () => {
+  const file = write(path.join(repo('half lines'), 'a.py')), home = newHome();
+  const e = input('Edit', file, { tool_use_id: 't@@', cwd: `${TMP}/@@`, tool_input: { old_string: '@@', file_path: file, new_string: 'plain' } });
+  run(home, JSON.stringify(e, null, 2).split('@@').join(`${HALF} \\ud83d\\ude00 \\\\ud800`));
+  assert.deepStrictEqual(logged(home).map(l => [l.id, l.file]), [['t\ufffd 😀 \\ud800', 'a.py']]);
+  assert.strictEqual(state(home).cwd, `${TMP}/\ufffd 😀 \\ud800`);
+});
+
 test('half an emoji in any other event: the chat\'s state gets the text', () => {
   const event = (hook_event_name, extra) => ({ hook_event_name, session_id: 'chat-1', transcript_path: '', cwd: TMP, ...extra });
   const raw = `${HALF} \\ud83d\\ude00 \\\\ud800`, text = '\ufffd 😀 \\ud800';
