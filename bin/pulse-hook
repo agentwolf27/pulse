@@ -12,6 +12,13 @@ set -u
 [ -n "${PULSE_NESTED:-}" ] && exit 0            # never react to our own headless worker
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 
+# Text is only bytes in this file. In $( ), read and "$@", bash 3.2 puts a mark, 0x01, before some characters, and takes it
+# out again. In Shift JIS the last byte of an Å takes the mark along (in GBK, Big5 and EUC, that of other letters): it
+# stays, and jq refuses the text, or "Å b" is cut into two words. What we start may run other people's commands: as_was
+# gives it the setting we were started with.
+pulse_lc=${LC_ALL-unset}; LC_ALL=C
+as_was() { if [ "$pulse_lc" = unset ]; then "$@"; else LC_ALL=$pulse_lc "$@"; fi; }
+
 PULSE_HOME="${PULSE_HOME:-$HOME/.claude/pulse}"
 STATE_DIR="$PULSE_HOME/state"
 LOG="$PULSE_HOME/pulse.log"
@@ -68,7 +75,7 @@ merge() {
 }
 
 one='select(length == 1)[0] | objects'          # for jq -s: the state, or nothing if the file is not one JSON object
-# The filter is merge's: with LANG=ja_JP.SJIS, bash 3.2 breaks its text on the way through another "$@".
+# The filter is merge's.
 apply() {
   if [ -f "$state" ]; then jq -s "$@" "$one | $filter" "$state"; else jq -n "$@" "$filter"; fi > "$tmp" \
     && [ -s "$tmp" ] && mv -f "$tmp" "$state"
@@ -152,7 +159,7 @@ notify_transition() {
   esac
   IFS=$'\x1f' read -r project goal detail < <(jq -r '[ (.project // ""), ((.goal // .title // .first_prompt // "") | .[0:60]), (.health.detail // "") ] | join("")' "$state")
   [ -x "$PULSE_HOME/bin/pulse-notify" ] || return 0
-  ("$PULSE_HOME/bin/pulse-notify" --key "$sid:$cur" "Pulse · $project · $label" "${goal}${detail:+ — $detail}" >/dev/null 2>&1 &)
+  (as_was "$PULSE_HOME/bin/pulse-notify" --key "$sid:$cur" "Pulse · $project · $label" "${goal}${detail:+ — $detail}" >/dev/null 2>&1 &)
 }
 
 # scan_transcript — read only the bytes added since .cursor, summarise them, fold into state.
@@ -443,22 +450,22 @@ case "$ev" in
     merge '.ended = false | .health = { state: "active", detail: "" } | .updated_at = $ts' --arg ts "$ts"
     # Make sure the dashboard is up. `start` returns at once if it already is.
     if [ -x "$PULSE_HOME/bin/pulse-dash" ]; then
-      ("$PULSE_HOME/bin/pulse-dash" start >/dev/null 2>&1 &)
+      (as_was "$PULSE_HOME/bin/pulse-dash" start >/dev/null 2>&1 &)
     fi
     # And the menu bar. SwiftBar quits when you log out or quit it by hand; this brings it
     # back with the first Claude session. Silent when it is already running or not installed.
     if [ -z "${PULSE_MENUBAR_OFF:-}" ] && ! pgrep -x SwiftBar >/dev/null 2>&1; then
       for app in /Applications/SwiftBar.app "$HOME/Applications/SwiftBar.app"; do
-        [ -d "$app" ] && { (open -g "$app" >/dev/null 2>&1 &); log "menubar: started SwiftBar"; break; }
+        [ -d "$app" ] && { (as_was open -g "$app" >/dev/null 2>&1 &); log "menubar: started SwiftBar"; break; }
       done
     fi
     # Tell this session about the project's plan file, so Claude keeps it ticked.
     # Silent when the project has no plan. This is the ONLY place the hook writes to stdout.
     if [ -x "$PULSE_HOME/bin/pulse-plan" ]; then
-      ctx=$("$PULSE_HOME/bin/pulse-plan" context "${cwd:-$PWD}" 2>/dev/null)
+      ctx=$(as_was "$PULSE_HOME/bin/pulse-plan" context "${cwd:-$PWD}" 2>/dev/null)
       if [ -n "$ctx" ]; then
         jq -n --arg c "$ctx" '{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: $c}}'
-        log "context injected (${#ctx} chars)"
+        log "context injected (${#ctx} bytes)"
       fi
     fi
     ;;
@@ -560,7 +567,7 @@ case "$ev" in
       case "$(basename "$fp")" in
         PLAN.md|ROADMAP.md|PLANNING.md|MILESTONES.md|TODO.md|tasks.md)
           if [ -x "$PULSE_HOME/bin/pulse-plan" ] && [ ! -f "$PULSE_HOME/verify.off" ]; then
-            out=$("$PULSE_HOME/bin/pulse-plan" tickguard "$fp")
+            out=$(as_was "$PULSE_HOME/bin/pulse-plan" tickguard "$fp")
             if [ -n "$out" ]; then printf '%s' "$out"; log "tick-guard: a newly ticked outcome failed its VERIFY in $(basename "$fp")"; fi
           fi ;;
       esac
@@ -591,7 +598,7 @@ case "$ev" in
     fi
     # The brain runs in the background; this hook has already done its fast work.
     if [ -x "$PULSE_HOME/bin/pulse-analyze" ] && [ -f "$tp" ]; then
-      (PULSE_NESTED=1 nohup "$PULSE_HOME/bin/pulse-analyze" "$sid" "$tp" >/dev/null 2>&1 &)
+      (PULSE_NESTED=1 as_was nohup "$PULSE_HOME/bin/pulse-analyze" "$sid" "$tp" >/dev/null 2>&1 &)
     fi
     ;;
 
