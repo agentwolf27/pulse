@@ -22,21 +22,22 @@ const GUARDS = ['no network calls', 'no trace of the fixture under the real ~/.c
 // What is wrong with a run, or '' when it is good.
 function problem(suite, { status, stdout, stderr }) {
   const out = stdout || '';
-  const fails = out.split(/\n(?=PASS |FAIL |PEND )/).filter(l => l.startsWith('FAIL ')).join('\n') + '\n' + (stderr || '');
+  const fails = out.split(/\n(?=PASS |FAIL |PEND |INFO )/).filter(l => l.startsWith('FAIL ')).join('\n') + '\n' + (stderr || '');
   const m = new RegExp(`^${suite}: (\\d+) passed, (\\d+) failed`, 'm').exec(out);
   if (!m) return `no "${suite}: N passed, M failed" line (exit ${status})\n${fails}`;
   if (status !== 0 || m[2] !== '0') return `exit ${status}, ${m[2]} failed\n${fails}`;
   return m[1] === '0' ? 'nothing was checked' : '';
 }
 
-function replay(suite, ...args) {
+function replay(t, suite, ...args) {
   const r = spawnSync(process.execPath, [EVAL, ...args], { encoding: 'utf8', timeout: 120000, env: { ...process.env, HOME } });
   assert.strictEqual(problem(suite, r), '');
   if (suite.startsWith('map-')) for (const g of GUARDS) assert.ok(r.stdout.includes(`\nPASS  ${g}\n`), `${suite} never ran the guard "${g}"`);
+  for (const l of r.stdout.match(/^INFO .+$/gm) || []) t.diagnostic(l);   // node --test hides a passing run's output; this reaches GitHub's log
 }
 
-test('eval --baseline', () => replay('baseline', '--baseline'));
-for (const s of SUITES) test(`eval --suite ${s}`, () => replay(s, '--suite', s, ...(s.startsWith('map-') ? ['--partial'] : [])));
+test('eval --baseline', t => replay(t, 'baseline', '--baseline'));
+for (const s of SUITES) test(`eval --suite ${s}`, t => replay(t, s, '--suite', s, ...(s.startsWith('map-') ? ['--partial'] : [])));
 
 test('every suite eval.js can run is run here, and is in its usage line', () => {
   const src = fs.readFileSync(EVAL, 'utf8');
@@ -89,10 +90,35 @@ test('a suite passes only when something passed, nothing failed and nothing is p
   assert.deepStrictEqual(leftovers(), []);
 });
 
+// What GitHub sets on its own machines, and the same variables unset.
+const GITHUB = { GITHUB_ACTIONS: 'true', RUNNER_ENVIRONMENT: 'github-hosted' }, LOCAL = { GITHUB_ACTIONS: undefined, RUNNER_ENVIRONMENT: undefined };
+
+test('the edit log\'s 3 ms limit fails a run everywhere but on GitHub, which prints the figures', () => {
+  const P = "E.check('a', true);", F = "E.check('b', false);", OVER = 'E.speedLimit(36.62, 32.02);';   // made-up medians, 4.60 ms apart
+  const fails = 'FAIL  the log adds 3 ms at most (36.6 ms with it, 32.0 without; medians of 50)\n      got: 4.60 ms';
+  const info = 'INFO  3 ms limit not enforced on GitHub: the log added 4.60 ms (36.6 ms with it, 32.0 without; medians of 50)';
+  for (const [env, body, status, out] of [
+    [LOCAL, OVER, 1, `${fails}\n\ndemo: 0 passed, 1 failed`],
+    [LOCAL, 'E.speedLimit(13, 10);', 0, 'PASS  the log adds 3 ms at most (13.0 ms with it, 10.0 without; medians of 50)\n\ndemo: 1 passed, 0 failed'],
+    [LOCAL, 'E.speedLimit(13.01, 10);', 1, 'FAIL  the log adds 3 ms at most (13.0 ms with it, 10.0 without; medians of 50)\n      got: 3.01 ms\n\ndemo: 0 passed, 1 failed'],
+    [GITHUB, P + OVER, 0, `PASS  a\n${info}\n\ndemo: 1 passed, 0 failed`],
+    [GITHUB, P + OVER + F, 1, `PASS  a\n${info}\nFAIL  b\n\ndemo: 1 passed, 1 failed`],
+    [GITHUB, OVER, 1, `${info}\n\ndemo: 0 passed, 0 failed`],   // printing the figures is not a check
+    // Close to GitHub's settings, but not GitHub's own machine: still enforced.
+    ...[{ CI: '1' }, { CI: 'true' }, { GITHUB_ACTIONS: 'true' }, { RUNNER_ENVIRONMENT: 'github-hosted' }, { ...GITHUB, GITHUB_ACTIONS: '' }, { ...GITHUB, GITHUB_ACTIONS: 'false' },
+      { ...GITHUB, GITHUB_ACTIONS: '1' }, { ...GITHUB, RUNNER_ENVIRONMENT: 'self-hosted' }].map(e => [{ ...LOCAL, ...e }, OVER, 1, `${fails}\n\ndemo: 0 passed, 1 failed`]),
+  ]) {
+    const r = suite(body, [], env);
+    assert.deepStrictEqual([r.status, r.stdout.trimEnd()], [status, out], `${JSON.stringify(env)} ${body}\n${r.stderr}`);
+  }
+});
+
+// Run as GitHub runs it, whatever this machine is. The replay above runs map-log with this machine's own settings.
 for (const [s, n] of [['map-fixture', 2], ['map-log', 1]]) test(`eval --suite ${s} fails while its checks are pending`, () => {
-  const r = spawnSync(process.execPath, [EVAL, '--suite', s], { encoding: 'utf8', env: environ() });
+  const r = spawnSync(process.execPath, [EVAL, '--suite', s], { encoding: 'utf8', env: environ(GITHUB) });
   assert.strictEqual(r.status, 1, r.stdout + r.stderr);
   assert.match(r.stdout, new RegExp(`^${s}: [1-9]\\d* passed, 0 failed, ${n} pending$`, 'm'));
+  if (s === 'map-log') assert.match(r.stdout, /^INFO {2}3 ms limit not enforced on GitHub: the log added -?\d+\.\d\d ms \(\d+\.\d ms with it, \d+\.\d without; medians of 50\)$/m);
 });
 
 test('the fixture goes when a suite ends or throws, and stays with --keep', () => {
