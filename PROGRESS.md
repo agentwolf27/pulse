@@ -238,3 +238,24 @@ skips such a line when it holds half an emoji, and now it blocks the count like 
 `/verify` runs in the main checkout, which lacks these files, so the checks were run in the worktree.
 
 Evidence: `node --test test/hook-stop.test.js` → `# tests 7 # pass 7 # fail 0 # skipped 0`, exit 0; `node --test` over the tracked tests at f6756d2 → `# tests 175 # pass 175 # fail 0 # skipped 0`, exit 0, on Node 22.16.0 and again on 18.17.0; `node lib/eval.js --suite map-log` → `16 passed, 0 failed`, exit 0, on both, `the log adds 3 ms at most (11.3 ms with it, 10.7 without; medians of 50)` on 22.16.0 and `10.8 ms with it, 10.1 without` on 18.17.0
+
+## 2026-12-24 — claude (lead; builder opus, reviewer opus)
+Task 23 is fixed on `chat-state-safe`, which starts from `hook-stop-emoji` (PR 12); not pushed. The fault was wider
+than filed: any state that jq can't read was emptied, one cut off partway too, not only one with half an emoji.
+
+Now half an emoji in a state is mended and nothing is lost. Any other state that can't be read is put beside a new
+one as `<chat>.json.bad1` to `.bad3`, and `pulse.log` says so. `pulse-goal` refuses such a state and says so, where it
+used to print "goal set". The analyser and the dashboard no longer cut an emoji in two. Also fixed on the way: with a
+log that can't be written, a stop counted nothing; a text as the saved position made a stop end with an error.
+
+A fresh reviewer first said "not ready": two hooks mending one state at once could leave a partial one. After the fix,
+its 9,000 rounds of hooks, `pulse-goal` and the analyser writing at once left no partial state and lost no useful old
+one. On 600 valid states the new hook gave the same state, output and exit code as the old. The builder measured an
+edit at 11.6 ms, 11.3 before, and a stop at 51.6 ms, 51.0 before.
+
+Left as it is: two ordinary saves at the same moment can still lose one of them; a hook killed in the middle of a save
+can leave a small file that nothing removes; where a second link to a file can't be made, a broken state stays broken
+and is logged. Not tested: a full disk (the tests use a size limit instead). `/verify` runs in the main checkout, which
+lacks these files, so the checks were run in the worktree.
+
+Evidence: `node --test test/state-file.test.js` → `# tests 20 # pass 20 # fail 0 # skipped 0`, exit 0; before the fix, 13 of the first 16 tests failed; `node --test` over the tracked tests at 984460a → `# tests 195 # pass 195 # fail 0 # skipped 0`, exit 0, on Node 22.16.0 and again on 18.17.0; `node lib/eval.js --suite map-log` → `16 passed, 0 failed`, exit 0, on both, `the log adds 3 ms at most (12.1 ms with it, 11.4 without; medians of 50)` on 22.16.0 and `10.9 ms with it, 10.4 without` on 18.17.0
