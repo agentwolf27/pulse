@@ -205,3 +205,20 @@ Left as they are: the rebuild logs a few edits the hook drops, such as one holdi
 people to run `map-log` with `--partial`; it is no longer needed, and does no harm.
 
 Evidence: `node --test` over the tracked tests at e2bdc7d → 160 pass, 0 fail, exit 0, on Node 22.16.0 and again on 18.17.0; `node lib/eval.js --suite map-log` → 16 passed, exit 0, on both, the log adding 0.6 ms (10.5 ms with it, 9.9 without); `node lib/eval.js --suite map-fixture` → `13 passed, 0 failed`, exit 0
+
+## 2026-12-24 — claude (lead; builder opus, reviewer opus)
+Tasks 16 and 20 are fixed on `hook-odd-text`, not pushed. An edit that holds the first half of an emoji
+without its second no longer makes the hook do nothing: the hook puts the usual replacement character
+there and reads the input again. Input that jq accepts takes the same way as before. And under
+`LANG=ja_JP.SJIS` an edit in `café Å` now logs the right path. PR 10 is merged, so task 19 is done too.
+
+A fresh reviewer found no fault caused by the change. It asked for two more test cases, which are in,
+and found that an older test, "logging leaves the hook's shell as it was", fails now and then: bash's own
+error line raced with another program's. The test now keeps the two apart. The old version failed in 14 of
+30 runs once and in 1 to 5 of 30 later; the new one in none of 120.
+
+Two older faults it found are not fixed: tasks 21 and 22. Left as it is: for half an emoji in an id, not a
+path, the live log and the rebuilt one write different text; also for a path with a NUL between the halves.
+`/verify` runs in the main checkout, which lacks these files, so the checks were run in the worktree.
+
+Evidence: `node --test` over the tracked tests at 9cd7c36 → `# tests 167 # pass 167 # fail 0 # skipped 0`, exit 0, on Node 22.16.0 and again on 18.17.0; `node lib/eval.js --suite map-log` → `16 passed, 0 failed`, exit 0, on both, `the log adds 3 ms at most (11.1 ms with it, 10.5 without; medians of 50)` on 22.16.0 and `11.6 ms with it, 10.9 without` on 18.17.0; `git grep -q rebuildEdits origin/dev -- lib/map.js` → exit 0
