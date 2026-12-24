@@ -50,22 +50,72 @@ read_fields() {
 read_fields 2>/dev/null
 [ -n "$sid" ] || { input=$(printf '%s' "$input" | mend_lines); read_fields; }
 [ -z "$sid" ] && exit 0
+exec 2>/dev/null; exec 2>>"$LOG"                # from here on, errors go to the log and never to Claude
 
 state="$STATE_DIR/$sid.json"
 ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
-log() { printf '%s %s %s %s\n' "$ts" "${sid:0:8}" "$ev" "$*" >> "$LOG"; }
+# The echo is for a write that failed, on a full disk: see log_apart.
+log() { { printf '%s %s %s %s\n' "$ts" "${sid:0:8}" "$ev" "$*" >> "$LOG" || echo; } >/dev/null 2>&1; }
 
-# merge FILTER [jq args...] — apply a jq filter to the state file, atomically.
+# merge FILTER [jq args...] — apply a jq filter to the state file, atomically. For a state it can't read, jq 1.6 prints
+# an error and nothing else, and still exits 0: only a new state with something in it takes the place of the old one.
+# When there is none, fix_state may help, and the filter gets a second try.
 merge() {
-  local filter=$1; shift
-  local tmp="$state.tmp.$$"
-  if [ -f "$state" ]; then
-    jq "$@" "$filter" "$state" > "$tmp" 2>>"$LOG" && mv -f "$tmp" "$state"
-  else
-    jq -n "$@" "$filter" > "$tmp" 2>>"$LOG" && mv -f "$tmp" "$state"
-  fi
+  local filter=$1 tmp="$state.tmp.$$"; shift
+  apply "$@" || { fix_state && apply "$@"; } || log "state: not written"
   rm -f "$tmp"
+}
+
+one='select(length == 1)[0] | objects'          # for jq -s: the state, or nothing if the file is not one JSON object
+# The filter is merge's: with LANG=ja_JP.SJIS, bash 3.2 breaks its text on the way through another "$@".
+apply() {
+  if [ -f "$state" ]; then jq -s "$@" "$one | $filter" "$state"; else jq -n "$@" "$filter"; fi > "$tmp" \
+    && [ -s "$tmp" ] && mv -f "$tmp" "$state"
+}
+
+# kind_of — stdin to stdout: object, or other for all else. Nothing at all means that nobody could look.
+kind_of() { jq -Rrs 'try (fromjson | if type == "object" then type else "other" end) catch "other"'; }
+
+# blank FILE — true for a file that isn't there, or has nothing in it but white space and the NULs that a crash can leave.
+blank() { [ ! -s "$1" ] || [ "$(LC_ALL=C tr -d '\000 \t\r\n' < "$1" | wc -c)" -eq 0 ]; }
+
+# fix_state — for a state that gave jq nothing: mend it when half an emoji is all that is wrong. Else put it aside, for a
+# person to look at, and begin a new one. False when the state is left as it was. There are three places aside, with
+# names that no reader of *.json takes: an empty copy gives way to the next, the last one to the newest, and an empty
+# state is put aside only where there is room.
+# Another hook may be doing the same. So there is always a file under the state's name, and what is judged is a second
+# link to it: that stays the same file, whatever is moved over the name.
+fix_state() {
+  local old=$state tmp="$state.tmp.$$" new="$state.new.$$" seen="$state.seen.$$" left=1 bad n
+  [ -f "$old" ] || return 1
+  ln "$old" "$seen" && case "$(kind_of < "$seen") $(mend_lines < "$seen" | kind_of)" in
+    object*) left=0 ;;                          # another hook has fixed it, or it was never broken: try again
+    'other object')
+      mend_lines < "$seen" > "$tmp" && [ "$(kind_of < "$tmp")" = object ] \
+        && replace "$tmp" "$seen" "half an emoji in it, mended" && left=0 ;;
+    'other other')
+      local state=$new
+      init_state
+      # In this order: another hook may put this same file there between the two questions.
+      for n in 1 2 3; do bad=$old.bad$n; { blank "$bad" || [ "$bad" -ef "$seen" ]; } && break; done
+      blank "$seen" && ! blank "$bad" && bad=''
+      [ -s "$new" ] && { [ -z "$bad" ] || mv -f "$seen" "$bad"; } \
+        && replace "$new" "${bad:-$seen}" "can't be read, a new one begins; the old one: ${bad:-was empty and is gone}" && left=0 ;;
+  esac
+  rm -f "$tmp" "$new" "$seen"
+  [ "$left" = 0 ] || log "state: can't be read, left as it is"
+  return "$left"
+}
+
+# replace NEW SEEN NOTE — for fix_state: NEW becomes the state, unless another hook has written one since SEEN.
+replace() { if [ "$old" -ef "$2" ]; then mv -f "$1" "$old" && log "state: $3"; fi; }
+
+# read_health — set prev_health, from a state that is fixed first if need be: what is read after this is right too.
+read_health() {
+  local get="$one | .health.state // \"active\""
+  prev_health=$(jq -rs "$get" "$state")
+  [ -n "$prev_health" ] || { fix_state && prev_health=$(jq -rs "$get" "$state"); }
 }
 
 init_state() {
@@ -109,7 +159,11 @@ notify_transition() {
 scan_transcript() {
   [ -f "$tp" ] || return 0
   local cursor size chunk n added summary
-  cursor=$(jq -r '.cursor // 0' "$state")
+  cursor=$(jq -rs "$one | .cursor | numbers // 0" "$state")
+  case "$cursor" in
+    '') return 0 ;;                             # a state that could not be fixed
+    *[!0-9]*) cursor=0 ;;
+  esac
   size=$(stat -f%z "$tp")
   [ "$size" -le "$cursor" ] && return 0
   # A resumed session can be far behind; never scan more than the last 2 MB in one go.
@@ -177,7 +231,7 @@ scan_transcript() {
         # the last reply total input ≈ how full the context is right now
         ctx_tokens: ([ .[] | select(.type=="assistant" and .message.usage != null) | .message.usage
                       | ((.input_tokens // 0) + (.cache_read_input_tokens // 0) + (.cache_creation_input_tokens // 0)) ] | last)
-      }' 2>>"$LOG")
+      }')
   [ -z "$summary" ] && return 0
 
   # sub-agent transcripts written in the last two minutes
@@ -432,7 +486,7 @@ case "$ev" in
     tool=$(printf '%s' "$input" | jq -r '.tool_name // ""')
     if [ "$tool" = "AskUserQuestion" ]; then
       q=$(printf '%s' "$input" | jq -r '(.tool_input.questions[0].question // "") | gsub("[\n\r\t]+"; " ") | .[0:160]')
-      prev_health=$(jq -r '.health.state // "active"' "$state")
+      read_health
       merge '
         .health = { state: "needs_you", detail: (if $q != "" then "asked: \($q)" else "asked you a question" end) }
         | .waiting_on_you = { kind: "ask", text: $q, at: $ts }
@@ -452,7 +506,7 @@ case "$ev" in
     case "$ntype" in
       permission_prompt|elicitation_dialog)
         [ "$ntype" = "permission_prompt" ] && kind=permission || kind=form
-        prev_health=$(jq -r '.health.state // "active"' "$state")
+        read_health
         merge '
           # an open AskUserQuestion dialog says more than "needs your permission" — keep it
           if (.waiting_on_you.kind // "") == "ask" then .updated_at = $ts
@@ -473,7 +527,7 @@ case "$ev" in
     [ -f "$state" ] || init_state
     if [ "$tool" = "TodoWrite" ]; then
       todos=$(printf '%s' "$input" | jq -c '.tool_input.todos // []')
-      prev_health=$(jq -r '.health.state // "active"' "$state")
+      read_health
       merge '
         ($todos | length) as $n
         | ([ $todos[] | select(.status == "completed") ] | length) as $d
@@ -506,7 +560,7 @@ case "$ev" in
       case "$(basename "$fp")" in
         PLAN.md|ROADMAP.md|PLANNING.md|MILESTONES.md|TODO.md|tasks.md)
           if [ -x "$PULSE_HOME/bin/pulse-plan" ] && [ ! -f "$PULSE_HOME/verify.off" ]; then
-            out=$("$PULSE_HOME/bin/pulse-plan" tickguard "$fp" 2>>"$LOG")
+            out=$("$PULSE_HOME/bin/pulse-plan" tickguard "$fp")
             if [ -n "$out" ]; then printf '%s' "$out"; log "tick-guard: a newly ticked outcome failed its VERIFY in $(basename "$fp")"; fi
           fi ;;
       esac
@@ -515,7 +569,7 @@ case "$ev" in
 
   Stop)
     [ -f "$state" ] || init_state
-    prev_health=$(jq -r '.health.state // "active"' "$state")
+    read_health
     scan_transcript
     notify_transition "$prev_health"
     # Drift nudge: when the analyser found the plan file behind the work, ask Claude once — at most

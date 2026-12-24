@@ -24,7 +24,17 @@ fi
 state="$STATE_DIR/$sid.json"
 ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
-merge() { local tmp="$state.tmp.$$"; jq "$@" "$state" > "$tmp" && mv -f "$tmp" "$state"; }
+# For a state it can't read, jq 1.6 prints nothing and still exits 0: such a state is left alone, and an empty result too.
+merge() {
+  local tmp="$state.tmp.$$"
+  jq "$@" "$state" > "$tmp" && [ -s "$tmp" ] && mv -f "$tmp" "$state" && return
+  rm -f "$tmp"
+  echo "pulse: the goal card was not changed: could not write $state" >&2; exit 1
+}
+readable() {
+  [ -n "$(jq -s 'select(length == 1)[0] | objects | 1' "$state" 2>/dev/null)" ] && return
+  echo "pulse: this chat's state can't be read, so nothing was changed ($state). Send a message in that chat, which repairs it or begins a new one, and try again." >&2; exit 1
+}
 
 show() {
   jq -r '
@@ -37,6 +47,7 @@ show() {
 }
 
 cmd=${1:-show}; shift || true
+case "$cmd" in show|goal|phases|reset) readable ;; esac
 case "$cmd" in
   show|"") show ;;
   plan)    exec "$(dirname "${BASH_SOURCE[0]}")/pulse-plan" "${1:-show}" "$PWD" ;;
