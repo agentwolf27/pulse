@@ -31,9 +31,9 @@ function problem(suite, { status, stdout, stderr }) {
 
 function replay(t, suite, ...args) {
   const r = spawnSync(process.execPath, [EVAL, ...args], { encoding: 'utf8', timeout: 120000, env: { ...process.env, HOME } });
+  for (const l of (r.stdout || '').match(/^INFO .+$/gm) || []) t.diagnostic(l);   // node --test hides a run's output; this reaches GitHub's log, whatever fails below
   assert.strictEqual(problem(suite, r), '');
   if (suite.startsWith('map-')) for (const g of GUARDS) assert.ok(r.stdout.includes(`\nPASS  ${g}\n`), `${suite} never ran the guard "${g}"`);
-  for (const l of r.stdout.match(/^INFO .+$/gm) || []) t.diagnostic(l);   // node --test hides a passing run's output; this reaches GitHub's log
 }
 
 test('eval --baseline', t => replay(t, 'baseline', '--baseline'));

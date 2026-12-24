@@ -26,7 +26,7 @@ Every other check in the suite still fails the run there.
 
 *Rejected:* enforcing 3 ms on GitHub too. The whole hook takes about 11 ms here and about 30 there.
 The log adds 0.5 to 0.8 ms here; on GitHub at least one job failed for every version pushed, at 3.5 to
-6.6 ms, so the check would keep a sound change out of `dev`.
+6.5 ms, so the check would keep a sound change out of `dev`.
 
 *Cost:* GitHub no longer catches a slowdown. Run `node lib/eval.js --suite map-log --partial` on this
 Mac before each merge.
