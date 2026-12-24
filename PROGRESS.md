@@ -170,3 +170,17 @@ the wrong folder. Both are fixed in b626f5c, each with a test, and the same revi
 The plan, with these files, is open as PR 9.
 
 Evidence: `node --test` over the tracked tests at b626f5c → `# tests 143 # pass 143 # fail 0 # skipped 0`, exit 0, on Node 22.16.0 and again on 18.17.0; `gh pr checks 8` → `Node 22 fail 43s`, `Node 18 pass 48s`; the job log → `FAIL the log adds 3 ms at most (35.9 ms with it, 32.2 without; medians of 50) got: 3.74 ms`
+
+## 2026-12-23 — claude (lead and builder opus, reviewer opus)
+The owner decided task 17: the edit log's 3 ms limit counts on this Mac only (D2). `lib/eval.js` now
+enforces it everywhere except on a machine GitHub hosts, where it prints both medians and the added
+time, marked as not enforced. All other checks still fail a run there. Six cases with made-up timings
+and eight near-miss settings test it, so the result does not depend on how fast the machine is.
+
+A fresh reviewer broke the code on purpose in over ten ways, and the tests caught all but two. It
+found no real fault in the code and five small points. Two are fixed: GitHub's log now shows the figure even when
+another check fails, and a wrong number in D2. Left as they are: the two breaks no test
+notices (the two medians swapped, and the line that passes the figure to GitHub's log removed), and
+tasks 3, 14 and 18, which are merged but still listed as queued. Not known yet: GitHub's own result.
+
+Evidence: `node --test` over the tracked tests at 3786512 → `# tests 144 # pass 144 # fail 0 # skipped 0`, exit 0, on Node 22.16.0 and again on 18.17.0; `node lib/eval.js --suite map-log --partial` → `PASS the log adds 3 ms at most (10.8 ms with it, 10.2 without; medians of 50)`, `14 passed, 0 failed, 1 pending`, exit 0
