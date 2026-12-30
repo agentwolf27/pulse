@@ -685,6 +685,135 @@ test('half an emoji in any other event: the chat\'s state gets the text', () => 
   for (const [name, ok] of [['SessionStart', s => s.ended === false], ['PreCompact', s => s.compactions === 1], ['SessionEnd', s => s.ended === true]]) assert.ok(ok(after(event(name, { extra: '@@' })).s), name);
 });
 
+// The delete character is legal as it is in JSON. bash 3.2 puts a mark of its own, 0x01, before it, and before a space on
+// the way through "$@". In Shift JIS the last byte of each of these letters, but é, takes that mark along, so it stays in the
+// text; é does that in Big5 and EUC, the dash in GBK. The result in C is right: bash looks at single bytes there.
+const SJIS = [{ LANG: 'ja_JP.SJIS' }, { LC_ALL: 'ja_JP.SJIS' }], TAKERS = ['Å', 'ß', 'Ё', '—', '🛒', 'é'];
+const EASTERN = [...SJIS, { LANG: 'zh_CN.GBK' }, { LANG: 'zh_TW.Big5' }, { LC_ALL: 'ko_KR.eucKR' }];
+// Without these settings bash works as in C, and the tests below would pass whatever the scripts do.
+const installed = envs => { for (const env of envs) assert.notStrictEqual(spawnSync('/usr/bin/locale', ['charmap'], { env, encoding: 'utf8' }).stdout, 'US-ASCII\n', `this machine has no locale ${env.LC_ALL || env.LANG}, so this test can prove nothing (macOS has it)`); };
+const DELS = TAKERS.map(c => `${c}\x7f`).join(' '), ESCAPED = TAKERS.map(c => `${c}\\u007f${c}\\u0001`).join(' ');
+const SPACED = TAKERS.map(c => `${c} ${c}`).join(' ');
+
+test('in Shift JIS, a delete character or a space in a path, an id or an edit\'s text leaves the line as in C', () => {
+  installed(SJIS);
+  const root = repo('sjis delete');
+  for (const env of SJIS) for (const raw of [...TAKERS.map(c => `${c}\x7f`), DELS, ESCAPED, SPACED, 'Å']) {
+    const what = JSON.stringify([env, raw]), want = meant(raw), at = path.join(root, want);
+    // The path, the ids and the folder; then the edit's text alone.
+    let home = newHome();
+    send(home, input('Edit', `${root}/@@/a@@`, { cwd: `${root}/@@`, session_id: 'c@@', tool_use_id: 't@@' }), raw, { env });
+    assert.deepStrictEqual(logged(home).map(l => l.file), [`${want}/a${want}`], what);
+    if (raw.length < 9) assert.deepStrictEqual(logged(home).map(l => [l.id, l.chat]), [[`t${want}`, `c${want}`]], what);
+    assert.deepStrictEqual([state(home, `c${want}`).session_id, state(home, `c${want}`).cwd], [`c${want}`, at], what);
+    home = guarded(newHome());
+    const file = path.join(root, 'PLAN.md');
+    assert.strictEqual(send(home, input('Edit', file, { tool_input: { file_path: file, old_string: '@@', new_string: 'a@@b' } }), raw, { env }).stdout, `tickguard|${file}|${TMP}`, what);
+    assert.deepStrictEqual([logged(home).map(l => l.file), state(home).cwd], [['PLAN.md'], TMP], what);
+  }
+});
+
+test('in Shift JIS, a delete character or a space in any event leaves the chat\'s state as in C', () => {
+  installed(EASTERN);
+  const event = (hook_event_name, extra) => ({ hook_event_name, session_id: 'chat-1', transcript_path: '', cwd: `${TMP}/@@`, ...extra });
+  const todos = [{ content: 'one @@', status: 'completed' }, { content: 'two', status: 'in_progress', activeForm: 'doing @@' }];
+  const chat = raw => write(path.join(TMP, 'sjis chat.jsonl'), JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'said @@' }] } }).split('@@').join(raw) + '\n');
+  // Each event, and what it is for.
+  const events = [
+    [event('SessionStart', { source: '@@' }), s => s.ended, () => false],
+    [event('UserPromptSubmit', { prompt: 'hi @@' }), s => [s.first_prompt, s.last_prompt, s.turns], t => [`hi ${t}`, `hi ${t}`, 1]],
+    [event('PreToolUse', { tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'which @@' }] } }), s => [s.waiting_on_you.text, s.health.state], t => [`which ${t}`, 'needs_you']],
+    [event('PostToolUse', { tool_name: 'AskUserQuestion', tool_response: '@@' }), s => [s.health.state, s.waiting_on_you], () => ['active', null], { health: { state: 'needs_you' }, waiting_on_you: { kind: 'ask' } }],
+    [event('PostToolUse', { tool_name: 'TodoWrite', tool_input: { todos } }), s => [s.checklist.map(t => t.text), s.now, s.overall], t => [[`one ${t}`, 'two'], `doing ${t}`, 75]],
+    [event('PostToolUse', { tool_name: 'Edit', tool_input: { file_path: '/@@' } }), s => s.cwd, t => `${TMP}/${t}`],
+    [event('Notification', { notification_type: 'permission_prompt', message: 'run @@' }), s => [s.waiting_on_you.kind, s.waiting_on_you.text], t => ['permission', `run ${t}`]],
+    [event('Stop', { last_assistant_message: '@@', transcript_path: path.join(TMP, 'sjis chat.jsonl') }), s => [s.replies, s.last_text], t => [1, `said ${t}`]],
+    [event('PreCompact', { custom_instructions: '@@' }), s => s.compactions, () => 1],
+    [event('SessionEnd', { reason: '@@' }), s => s.ended, () => true],
+  ];
+  const after = (e, raw, before, env) => {
+    const home = newHome();
+    if (before) write(path.join(home, 'state', 'chat-1.json'), JSON.stringify(before));
+    const r = send(home, e, raw, { env });
+    return { s: state(home), rest: [r.stdout + r.stderr, JSON.stringify(state(home)).replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ/g, 'T')] };
+  };
+  for (const raw of [DELS, ESCAPED, SPACED]) {
+    chat(raw);
+    for (const [e, get, want, before] of events) {
+      const right = after(e, raw, before, { LC_ALL: 'C' }), what = `${e.hook_event_name} ${e.tool_name || ''} ${JSON.stringify(raw)}`;
+      assert.deepStrictEqual(get(right.s), want(meant(raw)), what);
+      for (const env of raw === SPACED ? EASTERN : SJIS) assert.deepStrictEqual(after(e, raw, before, env).rest, right.rest, `${what} ${JSON.stringify(env)}`);
+    }
+  }
+  // JSON forbids the raw character below, so the whole event is refused, as in C.
+  for (const env of [{ LC_ALL: 'C' }, ...SJIS]) for (const c of TAKERS) {
+    const home = newHome();
+    assert.strictEqual(send(home, input('Edit', `${TMP}/a@@`), `${c}\x01`, { env }).stdout, '');
+    assert.deepStrictEqual([logged(home), fs.readdirSync(path.join(home, 'state'))], [[], []], JSON.stringify([env, c]));
+  }
+});
+
+test('in Shift JIS, a goal and phases with a delete character or a space are saved as they are', () => {
+  installed(EASTERN);
+  const goal = (home, env, ...args) => spawnSync('/bin/bash', [path.join(REPO, 'bin', 'pulse-goal'), '--session', 'chat-1', ...args], { env: environ({ PULSE_HOME: home, ...env }), cwd: TMP, encoding: 'utf8', timeout: 30000 });
+  for (const env of EASTERN) {
+    const home = newHome(), text = meant(ESCAPED);
+    write(path.join(home, 'state', 'chat-1.json'), '{"session_id":"chat-1"}');
+    for (const [cmd, get] of [['goal', s => s.goal], ['phases', s => s.phases[0].name]]) for (const t of [DELS, text, 'Å b', '— é " 日本']) {
+      const r = goal(home, env, cmd, 'x', t);
+      assert.deepStrictEqual([r.status, r.stderr, get(state(home))], [0, '', `x ${t}`], JSON.stringify([env, cmd, t]));
+    }
+  }
+});
+
+test('pulse-goal finds the chat of a folder with any letters in its name, whatever the language setting', () => {
+  // The names Claude Code gives them: a dash for each UTF-16 unit, so two for an emoji.
+  const names = { '日本': '--', 'проект': '------', 'a—b': 'a-b', 'x🛒y': 'x--y', '5m²': '5m-', 'é_Zz.09 b': '--Zz-09-b' };
+  const envs = [{ LC_ALL: 'en_US.UTF-8' }, { LANG: 'en_US.UTF-8' }, {}, { LC_ALL: 'C' }, { LC_ALL: 'ja_JP.SJIS' }], wrong = [];
+  installed(envs.filter(env => /\./.test(Object.values(env))));
+  for (const [name, dashed] of Object.entries(names)) {
+    assert.strictEqual(name.replace(/[^a-zA-Z0-9]/g, '-'), dashed);
+    const home = newHome(), HOME = path.join(home, 'home'), cwd = path.join(TMP, 'goal in', name);
+    fs.mkdirSync(cwd, { recursive: true });
+    write(path.join(HOME, '.claude', 'projects', `${TMP.replace(/[^a-zA-Z0-9]/g, '-')}-goal-in-${dashed}`, 'chat-1.jsonl'));
+    write(path.join(home, 'state', 'chat-1.json'), '{"session_id":"chat-1"}');
+    for (const env of envs) {
+      const r = spawnSync('/bin/bash', [path.join(REPO, 'bin', 'pulse-goal')], { env: environ({ PULSE_HOME: home, HOME, ...env }), cwd, encoding: 'utf8', timeout: 30000 });
+      if (r.status !== 0 || r.stderr || !r.stdout.includes('session: chat-1')) wrong.push(`${name} ${JSON.stringify(env)}: exit ${r.status}`);
+    }
+  }
+  assert.deepStrictEqual(wrong, []);
+});
+
+test('what the hook and pulse-goal start gets the language setting they were started with', () => {
+  // A copy that takes a stand-in for the menu bar app: nothing real is started.
+  const text = fs.readFileSync(HOOK, 'utf8'), bar = ['! pgrep -x SwiftBar >/dev/null 2>&1', 'open -g "$app"', 'for app in /Applications/SwiftBar.app'];
+  for (const b of bar) assert.strictEqual(text.split(b).length, 2, b);
+  const hook = write(path.join(TMP, 'lang', 'pulse-hook'), text.replace(bar[0], 'true').replace(bar[1], '"$PULSE_HOME/bin/open" -g "$app"').replace(bar[2], 'for app in'));
+  const wait = f => { for (let i = 0; i < 200 && !(fs.existsSync(f) && fs.readFileSync(f, 'utf8').endsWith('\n')); i++) spawnSync('/bin/sleep', ['0.05']); return fs.readFileSync(f, 'utf8'); };
+  for (const [env, want] of [[{ LANG: 'ja_JP.SJIS', lc: 'mine' }, 'none ja_JP.SJIS mine'], [{ LC_ALL: 'en_US.UTF-8' }, 'en_US.UTF-8 none none'], [{ LC_ALL: '' }, ' none none']]) {
+    const home = newHome(), HOME = path.join(home, 'home'), tp = write(path.join(home, 'chat.jsonl'), '\n'), seen = n => path.join(home, `seen-${n}`);
+    fs.mkdirSync(path.join(HOME, 'Applications', 'SwiftBar.app'), { recursive: true });
+    for (const n of ['pulse-dash', 'open', 'pulse-plan', 'pulse-notify', 'pulse-analyze']) fs.chmodSync(write(path.join(home, 'bin', n), `#!/bin/bash\necho "\${LC_ALL-none} \${LANG-none} \${lc-none}|\${PULSE_NESTED-none}|$*|$#" > '${seen(n)}'\n`), 0o755);
+    const go = e => run(home, { session_id: 'chat-1', transcript_path: tp, cwd: TMP, ...e }, { hook, env: { HOME, PULSE_MENUBAR_OFF: '', ...env } });
+    // What each is given too, and that only the analyser is told it is Pulse's own.
+    const check = (n, args, nested = 'none') => { assert.strictEqual(wait(seen(n)), `${want}|${nested}|${args.join(' ')}|${args.length}\n`, n); fs.rmSync(seen(n)); };
+    go({ hook_event_name: 'SessionStart' });
+    check('pulse-dash', ['start']); check('open', ['-g', path.join(HOME, 'Applications', 'SwiftBar.app')]); check('pulse-plan', ['context', TMP]);
+    go({ hook_event_name: 'PostToolUse', tool_name: 'Edit', tool_input: { file_path: `${TMP}/PLAN.md` } });
+    go({ hook_event_name: 'Notification', notification_type: 'permission_prompt', message: 'x' });
+    go({ hook_event_name: 'Stop' });
+    check('pulse-plan', ['tickguard', `${TMP}/PLAN.md`]); check('pulse-analyze', ['chat-1', tp], '1');
+    assert.ok(wait(seen('pulse-notify')).startsWith(`${want}|none|--key chat-1:`));
+    // pulse-goal runs the pulse-plan beside it.
+    fs.copyFileSync(path.join(REPO, 'bin', 'pulse-goal'), path.join(home, 'bin', 'pulse-goal'));
+    const cwd = path.join(home, 'two  words');
+    fs.mkdirSync(cwd);
+    spawnSync('/bin/bash', [path.join(home, 'bin', 'pulse-goal'), '--session', 'chat-1', 'plan'], { env: environ({ PULSE_HOME: home, ...env }), cwd, timeout: 30000 });
+    check('pulse-plan', ['show', cwd]);
+  }
+});
+
 test('megabytes with half an emoji take no seconds, and broken input still does nothing', () => {
   const file = write(path.join(repo('half big'), 'a.py'));
   for (const text of ['a line, é and 日本\\n'.repeat(1e5) + HALF, HALF.repeat(3e5), '\\\\'.repeat(1e6) + HALF]) {

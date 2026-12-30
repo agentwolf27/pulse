@@ -7,6 +7,8 @@
 #   pulse-goal --session <id> ...       target a specific session instead of guessing from the cwd
 set -u
 export PATH="/usr/bin:/bin:$PATH"
+pulse_lc=${LC_ALL-unset}; LC_ALL=C                   # text is only bytes here: pulse-hook says why
+as_was() { if [ "$pulse_lc" = unset ]; then "$@"; else LC_ALL=$pulse_lc "$@"; fi; }
 PULSE_HOME="${PULSE_HOME:-$HOME/.claude/pulse}"
 STATE_DIR="$PULSE_HOME/state"
 
@@ -14,8 +16,10 @@ sid=""
 if [ "${1:-}" = "--session" ]; then sid=$2; shift 2; fi
 
 # Which session is "this one"? The newest transcript in this cwd's project folder.
+# Claude Code names that folder with a dash for each character but A-Z, a-z and 0-9, and two for an emoji. By bytes, so in
+# any language setting: the first byte of a character stands for it, and that of an emoji for two.
 if [ -z "$sid" ]; then
-  slug=$(printf '%s' "$PWD" | sed 's/[^A-Za-z0-9]/-/g')
+  slug=$(printf '%s' "$PWD" | LC_ALL=C sed $'s/[\x80-\xbf]//g; s/[\xf0-\xf4]/--/g; s/[^A-Za-z0-9]/-/g')
   dir="$HOME/.claude/projects/$slug"
   newest=$(ls -t "$dir"/*.jsonl 2>/dev/null | head -1)
   [ -n "$newest" ] && sid=$(basename "$newest" .jsonl)
@@ -50,7 +54,7 @@ cmd=${1:-show}; shift || true
 case "$cmd" in show|goal|phases|reset) readable ;; esac
 case "$cmd" in
   show|"") show ;;
-  plan)    exec "$(dirname "${BASH_SOURCE[0]}")/pulse-plan" "${1:-show}" "$PWD" ;;
+  plan)    as_was exec "$(dirname "${BASH_SOURCE[0]}")/pulse-plan" "${1:-show}" "$PWD" ;;
   goal)
     text="$*"; [ -n "$text" ] || { echo "usage: pulse-goal goal <text>"; exit 2; }
     merge --arg g "$text" --arg ts "$ts" '.goal = $g | .goal_locked = true | .scope_changed = false | .updated_at = $ts'
